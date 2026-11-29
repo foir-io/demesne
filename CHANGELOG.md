@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v9.1.0
 
 A helper that returns a set, such as a declared closure's `<closure>_descendants`
 and `_ancestors` or a grant's `_set`, is emitted as valid PL/pgSQL when a chain
