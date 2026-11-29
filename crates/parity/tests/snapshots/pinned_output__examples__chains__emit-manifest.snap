@@ -239,35 +239,35 @@ exit: 0
   "digests": [
     {
       "object": "function auth.demesne_instant(text)",
-      "digest": "60088154c2ffe9f226d297cef7b6334a7d5e48002080858e0c4f80b9067f3e9a"
+      "digest": "d887284ad8a4372ecf226517419463baecc73e9f4c8702012a7e5baa1e2741a5"
     },
     {
       "object": "function auth.doc_composition_lent(text, text, text)",
-      "digest": "ffff8c27a8884f451903571757b07fa84ce64a9f6fa1a76f39423e6f9aa6f698"
+      "digest": "84c7343d60db64698dd41a55b15a9106e1b5b2e4f7f82f687502e1ba1d461e90"
     },
     {
       "object": "function auth.doc_composition_lent(text, text, text, text)",
-      "digest": "15bddd3d2a03a54dfd38c1f2b03a5f20e31e2960ad67a1bebe6a83bdf30885de"
+      "digest": "7bdd228d3ba65bd2d6119e8f19203e18f9c3036fda446958dad2167f3b89f578"
     },
     {
       "object": "function auth.doc_composition_lent_0(text, text, text)",
-      "digest": "b60925fd255a1f133bd4345c6b890133633326bef48c079e337d89fc978a546d"
+      "digest": "2c90cc7e110c180b7d15fe23bacbde3dfcf121295c8bc87b4ae551b590854e87"
     },
     {
       "object": "function auth.doc_shared_keyed(text, text, text)",
-      "digest": "d0593a8d79834638e2af258f31777600dfb007fc3651ab0e2d998ffd8ac868a2"
+      "digest": "3401e3a8c3cfd13ece77bb1930510b50b4981ff7fbe5441dcdce7fefb0eab9a9"
     },
     {
       "object": "function auth.doc_shared_keyed_inside(text, text, text)",
-      "digest": "de207e9a842fd9ee4bbdd92c68712549d0aaa637e42e33e5c939f270df9d5a7d"
+      "digest": "0657e4d76791e4069065fe699ebacad35e983962e470ba4b108d8eb1e78da55a"
     },
     {
       "object": "function auth.doc_terms_hold(text, text, jsonb)",
-      "digest": "aa1fc4932cd430dea36bea46ec52ac0bc77bd987ea7b8c6da6ded0f51207bb8b"
+      "digest": "4b783b5722af8208ad7121b0561cd10893ce8fa7059543b63032498d7698ead6"
     },
     {
       "object": "function auth.doc_terms_hold_inside(text, text, jsonb)",
-      "digest": "0aa362f85db3fbd52ba0bf43691ab6cac1779be323921a108a490218e004d714"
+      "digest": "ad9ad4f2514b5fcf21203046e8194bd51c7de803735409d524b1629c4af08d19"
     },
     {
       "object": "function auth.keeper_memberin_space(text, text)",
@@ -291,7 +291,7 @@ exit: 0
     },
     {
       "object": "function auth.rule_slots_declared_by_rule(text)",
-      "digest": "dc9b508dc55904a50e22f0f8949eac79d383fd8b4208e4ea8a303e4c27700161"
+      "digest": "3f04220d1bcef9412a65b6722da1f70887256683164d44a856337bc49bb4dd38"
     },
     {
       "object": "function auth.spaces_accessors(text)",
@@ -299,11 +299,11 @@ exit: 0
     },
     {
       "object": "function auth.spaces_admits(text, jsonb)",
-      "digest": "fe3b827c02b06de093f3a338af92e0a0da09a94fe692fa226d317975bd628052"
+      "digest": "c8f6878461bf5d75bd44d81f2e8c5f43c9340045b30470ab00595abc02ab92a1"
     },
     {
       "object": "function auth.trail_hops_along_trail(text)",
-      "digest": "c3b9f724fdb55313219a68dd5eb4141a40003feb2f7dce50afd15898531773fe"
+      "digest": "4d65715e5148e7355586371bcd064a1fe12da0da12ccccf578b8c19486c85d9c"
     },
     {
       "object": "policy banners_select on public.banners",

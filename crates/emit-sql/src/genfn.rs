@@ -208,10 +208,11 @@ impl GenFn {
             body = self.arms_body();
         }
         let strict = if self.strict { "STRICT\n" } else { "" };
+        let plans = if lang == "plpgsql" { "SET plan_cache_mode = force_generic_plan\n" } else { "" };
         let mut sql = self.before_sql();
         write!(
             sql,
-            "CREATE OR REPLACE FUNCTION {}.{}({})\nRETURNS {}\nLANGUAGE {}\nSTABLE\n{}SECURITY {}\nSET search_path = {}, pg_temp\nAS $$\n{}\n$$;",
+            "CREATE OR REPLACE FUNCTION {}.{}({})\nRETURNS {}\nLANGUAGE {}\nSTABLE\n{}SECURITY {}\nSET search_path = {}, pg_temp\n{}AS $$\n{}\n$$;",
             self.schema(),
             self.name,
             self.sig(),
@@ -223,6 +224,7 @@ impl GenFn {
                 Security::Invoker => "INVOKER",
             },
             self.table_schema(),
+            plans,
             body
         )
         .expect("fmt::Write for String never fails");

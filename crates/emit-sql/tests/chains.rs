@@ -106,8 +106,12 @@ fn judged<'a>(defs: &'a [GenFn], name: &str) -> Judged<'a> {
     let body = &named(defs, name).body;
     Judged {
         routes: between(body, "FOR demesne_route IN ", " LOOP"),
-        ancestor: between(body, "      ELSE\n        demesne_ok := ", ";\n        IF demesne_on AND"),
-        path: body.split_once("IF demesne_ok AND (").map_or("", |(_, rest)| between(rest, "", ") THEN\n        RETURN true;")),
+        ancestor: between(body, "      ELSE\n        demesne_ok := ", ";\n        IF demesne_on THEN"),
+        path: body
+            .split_once("        ELSE\n          demesne_ok := (")
+            .map(|(_, rest)| between(rest, "", ");\n          IF demesne_paths_on THEN"))
+            .or_else(|| body.split_once("IF demesne_ok THEN\n        IF (").map(|(_, rest)| between(rest, "", ") THEN\n          RETURN true;")))
+            .unwrap_or_default(),
     }
 }
 
@@ -308,7 +312,7 @@ fn a_set_a_chain_reaches_is_returned_as_a_query() {
         assert_eq!(helper.language, Language::Plpgsql, "{text}");
         assert!(
             text.contains(&format!(
-                "RETURNS SETOF text\nLANGUAGE plpgsql\nSTABLE\nSTRICT\nSECURITY DEFINER\nSET search_path = public, pg_temp\nAS $$\n#variable_conflict use_column\nBEGIN\n  RETURN QUERY SELECT {returned} FROM paths WHERE {bound} = p_node AND {own};\nEND\n$$;"
+                "RETURNS SETOF text\nLANGUAGE plpgsql\nSTABLE\nSTRICT\nSECURITY DEFINER\nSET search_path = public, pg_temp\nSET plan_cache_mode = force_generic_plan\nAS $$\n#variable_conflict use_column\nBEGIN\n  RETURN QUERY SELECT {returned} FROM paths WHERE {bound} = p_node AND {own};\nEND\n$$;"
             )),
             "{text}"
         );
@@ -317,7 +321,7 @@ fn a_set_a_chain_reaches_is_returned_as_a_query() {
     let (_, defs) = compiled(&undeclared).unwrap_or_else(|e| panic!("{e}\n{undeclared}"));
     let reach = named(&defs, "paths_reachable").create_sql();
     assert!(
-        reach.contains("RETURNS boolean\nLANGUAGE plpgsql\nSTABLE\nSTRICT\nSECURITY DEFINER\nSET search_path = public, pg_temp\nAS $$\n#variable_conflict use_column\nBEGIN\n  RETURN EXISTS (SELECT 1 FROM paths WHERE "),
+        reach.contains("RETURNS boolean\nLANGUAGE plpgsql\nSTABLE\nSTRICT\nSECURITY DEFINER\nSET search_path = public, pg_temp\nSET plan_cache_mode = force_generic_plan\nAS $$\n#variable_conflict use_column\nBEGIN\n  RETURN EXISTS (SELECT 1 FROM paths WHERE "),
         "a value the chain reaches is returned as itself:\n{reach}"
     );
     let unchained =

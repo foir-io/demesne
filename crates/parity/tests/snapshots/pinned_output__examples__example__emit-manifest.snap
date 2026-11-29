@@ -189,7 +189,7 @@ exit: 0
     },
     {
       "object": "function auth.docs_admits(text, jsonb)",
-      "digest": "d29b12999b17a634194a9ad1768ead169fcbb7e34afb2d686b2196f7a7b3c5b8"
+      "digest": "e07040a336128a236862b19e242e2a3da94ed823e7ae375818c50e8859d6f8c2"
     },
     {
       "object": "function auth.is_root(text)",
@@ -213,7 +213,7 @@ exit: 0
     },
     {
       "object": "function auth.workspaces_admits(text, jsonb)",
-      "digest": "1e95558f1fc5f429a7a68ce57229e0c3aabd2ca4eabb90e1b557bfc03ab170ad"
+      "digest": "43a77296ab46fa1fd65a0494f624d2b74d50355053096fe511303e78a27cf44e"
     },
     {
       "object": "policy docs_delete on public.docs",

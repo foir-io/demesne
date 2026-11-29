@@ -1027,6 +1027,10 @@ fn without_statement_arguments(sql: &str, names: &BTreeSet<String>) -> String {
     out
 }
 
+fn keeping_no_plan(now: &str) -> String {
+    now.replace("\nSET plan_cache_mode = force_generic_plan\nAS $$", "\nAS $$")
+}
+
 fn with_compositions_as_v1_1_0(now: &str, before: &str) -> (String, String) {
     let name = |sig: &str| sig.split('(').next().unwrap_or_default().to_string();
     let objects = |sql: &str| demesne_emit_sql::objects(sql).expect("the SQL splits into its objects");
@@ -1372,7 +1376,7 @@ fn the_sql_differs_from_v1_1_0_only_in_the_ways_this_release_states() {
     for (name, src) in specs() {
         match (ddl_now(&src), ddl_before(&src)) {
             (Some((s, now)), Some(before)) => {
-                let (now, before) = with_compositions_as_v1_1_0(&now, &before);
+                let (now, before) = with_compositions_as_v1_1_0(&keeping_no_plan(&now), &before);
                 let before = with_triggers_searching_the_tables_schema(&before, s.table_schema());
                 let dropped: BTreeSet<String> =
                     demesne_emit_sql::Sql::new(&s).unused_definers().unwrap_or_else(|e| panic!("{name}: {e}")).into_iter().collect();
@@ -1389,7 +1393,7 @@ fn the_sql_differs_from_v1_1_0_only_in_the_ways_this_release_states() {
                 } else {
                     assert_eq!(
                         now_read, before_read,
-                        "{name}: the SQL changed beyond its claim reads, the callers its sets answer, pg_temp last, the triggers' tables schema, the functions since pruned, the parameters declared and named as ids retyped to the spec's ids, the store copy's renamed parameter, the claims a definer reads from its call, and the compositions that judge each ancestor once a statement"
+                        "{name}: the SQL changed beyond its claim reads, the callers its sets answer, pg_temp last, the triggers' tables schema, the functions since pruned, the parameters declared and named as ids retyped to the spec's ids, the store copy's renamed parameter, the claims a definer reads from its call, the compositions that judge each ancestor once a statement, and the generic plans a PL/pgSQL function keeps"
                     );
                 }
                 compared += 1;

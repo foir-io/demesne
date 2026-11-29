@@ -94,22 +94,23 @@ struct MemoArm {
 
 fn found_on(path: Option<&String>) -> String {
     match path {
-        Some(path) => format!("IF demesne_ok AND ({path}) THEN\n        RETURN true;\n      END IF;"),
+        Some(path) => format!("IF demesne_ok THEN\n        IF ({path}) THEN\n          RETURN true;\n        END IF;\n      END IF;"),
         None => "IF demesne_ok THEN\n        RETURN true;\n      END IF;".to_string(),
     }
 }
 
 fn memo_body(setting: Option<&str>, required: &[String], arms: &[MemoArm]) -> String {
     let required = required.join(" OR ");
+    let paths = arms.iter().any(|arm| arm.path.is_some());
     let mut b = match setting {
-        Some(setting) => memo_preamble(&quote_literal(setting), &required),
+        Some(setting) => memo_preamble(&quote_literal(setting), &required, paths),
         None => format!(
             "#variable_conflict use_column\nDECLARE\n  demesne_ok boolean;\n  {ROUTE} record;\nBEGIN\n  IF {required} THEN\n    RETURN NULL;\n  END IF;\n"
         ),
     };
     for arm in arms {
         match setting {
-            Some(setting) => b.push_str(&memo_arm(&quote_literal(setting), arm)),
+            Some(setting) => b.push_str(&memo_arm(&quote_literal(setting), arm, paths)),
             None => write!(
                 b,
                 "  IF p_access = {access} THEN\n    FOR {ROUTE} IN {routes} LOOP\n      demesne_ok := {admits};\n      {found}\n    END LOOP;\n    RETURN false;\n  END IF;\n",
@@ -125,9 +126,37 @@ fn memo_body(setting: Option<&str>, required: &[String], arms: &[MemoArm]) -> St
     b
 }
 
-fn memo_preamble(setting: &str, required: &str) -> String {
-    let slots = quote_literal(&format!("{}_", setting.trim_matches('\'')));
-    let head_setting = quote_literal(&format!("{}_head", setting.trim_matches('\'')));
+fn memo_preamble(setting: &str, required: &str, paths: bool) -> String {
+    let base = setting.trim_matches('\'');
+    let (slots, path_slots, head_setting) = (quote_literal(&format!("{base}_")), quote_literal(&format!("{base}_p")), quote_literal(&format!("{base}_head")));
+    let (declared, cleared, opened) = if paths {
+        (
+            "  demesne_paths_on boolean := false;\n  demesne_paths_name text;\n  demesne_paths text := '';\n".to_string(),
+            format!(", set_config({path_slots} || demesne_next, '', true)"),
+            format!(
+                "      demesne_on := substr(demesne_dir, demesne_at - 1, 1) <> 'a';
+      demesne_paths_on := substr(demesne_dir, demesne_at - 1, 1) <> 'p';
+      demesne_slot_name := {slots} || substr(demesne_dir, demesne_at - 2, 1);
+      demesne_slot := coalesce(current_setting(demesne_slot_name, true), '');
+      IF demesne_paths_on THEN
+        demesne_paths_name := {path_slots} || substr(demesne_dir, demesne_at - 2, 1);
+        demesne_paths := coalesce(current_setting(demesne_paths_name, true), '');
+      END IF;
+"
+            ),
+        )
+    } else {
+        (
+            String::new(),
+            String::new(),
+            format!(
+                "      demesne_on := true;
+      demesne_slot_name := {slots} || substr(demesne_dir, demesne_at - 2, 1);
+      demesne_slot := coalesce(current_setting(demesne_slot_name, true), '');
+"
+            ),
+        )
+    };
     format!(
         "#variable_conflict use_column
 DECLARE
@@ -138,7 +167,7 @@ DECLARE
   demesne_on boolean := false;
   demesne_slot_name text;
   demesne_slot text := '';
-  demesne_entry text;
+{declared}  demesne_entry text;
   demesne_found integer;
   demesne_ok boolean;
   {ROUTE} record;
@@ -163,53 +192,73 @@ BEGIN
           demesne_dir := left(demesne_dir, demesne_at - 1) || substr(demesne_dir, demesne_at + strpos(substr(demesne_dir, demesne_at), chr(3)));
         END IF;
         demesne_dir := overlay(demesne_dir PLACING ((demesne_next::integer + 1) % {MEMO_SLOTS})::text FROM 2 FOR 1) || chr(5) || demesne_next || '+' || chr(2) || p_statement || chr(3);
-        PERFORM set_config({setting}, demesne_dir, true), set_config({slots} || demesne_next, '', true);
+        PERFORM set_config({setting}, demesne_dir, true), set_config({slots} || demesne_next, '', true){cleared};
         demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
       END IF;
-      demesne_on := true;
-      demesne_slot_name := {slots} || substr(demesne_dir, demesne_at - 2, 1);
-      demesne_slot := coalesce(current_setting(demesne_slot_name, true), '');
-    END IF;
+{opened}    END IF;
   END IF;
 "
     )
 }
 
-fn memo_arm(setting: &str, arm: &MemoArm) -> String {
+struct Kept<'k> {
+    slot: &'k str,
+    name: &'k str,
+    on: &'k str,
+    off: &'k str,
+}
+
+const ANCESTORS: Kept<'static> = Kept { slot: "demesne_slot", name: "demesne_slot_name", on: "demesne_on", off: "'-'" };
+const ANCESTORS_BESIDE_PATHS: Kept<'static> =
+    Kept { slot: "demesne_slot", name: "demesne_slot_name", on: "demesne_on", off: "CASE WHEN demesne_paths_on THEN 'a' ELSE '-' END" };
+const PATHS: Kept<'static> =
+    Kept { slot: "demesne_paths", name: "demesne_paths_name", on: "demesne_paths_on", off: "CASE WHEN demesne_on THEN 'p' ELSE '-' END" };
+
+fn remembered(setting: &str, access: &str, (marker, key): (&str, &str), judged: &str, pad: &str, kept: &Kept<'_>) -> String {
+    let Kept { slot, name, on, off } = kept;
     format!(
-        "  IF p_access = {access} THEN
-    FOR {ROUTE} IN {routes} LOOP
-      demesne_found := 0;
-      IF demesne_on THEN
-        demesne_entry := chr(4) || {access} || chr(5) || encode(convert_to({ROUTE}.demesne_ancestor::text, 'UTF8'), 'hex') || chr(6);
-        demesne_found := strpos(demesne_slot, demesne_entry);
-      END IF;
-      IF demesne_found > 0 THEN
-        demesne_ok := substr(demesne_slot, demesne_found + length(demesne_entry), 1) = 't';
-        IF left(demesne_slot, 1) <> 'h' THEN
-          demesne_slot := 'h' || demesne_slot;
-          PERFORM set_config(demesne_slot_name, demesne_slot, true);
-        END IF;
-      ELSE
-        demesne_ok := {admits};
-        IF demesne_on AND length(demesne_slot) - length(replace(demesne_slot, chr(4), '')) < {MEMO_ENTRIES} THEN
-          demesne_slot := demesne_slot || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
-          PERFORM set_config(demesne_slot_name, demesne_slot, true);
-        ELSIF demesne_on AND left(demesne_slot, 1) <> 'h' THEN
-          demesne_on := false;
-          demesne_dir := overlay(demesne_dir PLACING '-' FROM demesne_at - 1 FOR 1);
-          PERFORM set_config({setting}, demesne_dir, true), set_config(demesne_slot_name, '', true);
-        END IF;
-      END IF;
-      {found}
-    END LOOP;
-    RETURN false;
-  END IF;
-",
-        access = quote_literal(arm.access),
-        routes = arm.routes,
-        admits = arm.admits,
-        found = found_on(arm.path.as_ref()),
+        "{pad}demesne_found := 0;
+{pad}IF {on} THEN
+{pad}  demesne_entry := chr(4) || {access} || {marker} || coalesce(encode(convert_to({key}, 'UTF8'), 'hex'), 'n') || chr(6);
+{pad}  demesne_found := strpos({slot}, demesne_entry);
+{pad}END IF;
+{pad}IF demesne_found > 0 THEN
+{pad}  demesne_ok := substr({slot}, demesne_found + length(demesne_entry), 1) = 't';
+{pad}  IF left({slot}, 1) <> 'h' THEN
+{pad}    {slot} := 'h' || {slot};
+{pad}    PERFORM set_config({name}, {slot}, true);
+{pad}  END IF;
+{pad}ELSE
+{pad}  demesne_ok := {judged};
+{pad}  IF {on} THEN
+{pad}    IF length({slot}) - length(replace({slot}, chr(4), '')) < {MEMO_ENTRIES} THEN
+{pad}      {slot} := {slot} || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
+{pad}      PERFORM set_config({name}, {slot}, true);
+{pad}    ELSIF left({slot}, 1) <> 'h' THEN
+{pad}      {on} := false;
+{pad}      demesne_dir := overlay(demesne_dir PLACING {off} FROM demesne_at - 1 FOR 1);
+{pad}      PERFORM set_config({setting}, demesne_dir, true), set_config({name}, '', true);
+{pad}    END IF;
+{pad}  END IF;
+{pad}END IF;
+"
+    )
+}
+
+fn memo_arm(setting: &str, arm: &MemoArm, paths: bool) -> String {
+    let access = quote_literal(arm.access);
+    let ancestors = if paths { &ANCESTORS_BESIDE_PATHS } else { &ANCESTORS };
+    let ancestor = remembered(setting, &access, ("chr(5)", &format!("{ROUTE}.demesne_ancestor::text")), &arm.admits, "      ", ancestors);
+    let found = match &arm.path {
+        Some(path) => format!(
+            "      IF demesne_ok THEN\n{}        IF demesne_ok THEN\n          RETURN true;\n        END IF;\n      END IF;\n",
+            remembered(setting, &access, ("chr(7)", &format!("{ROUTE}.demesne_path")), &format!("({path})"), "        ", &PATHS)
+        ),
+        None => "      IF demesne_ok THEN\n        RETURN true;\n      END IF;\n".to_string(),
+    };
+    format!(
+        "  IF p_access = {access} THEN\n    FOR {ROUTE} IN {routes} LOOP\n{ancestor}{found}    END LOOP;\n    RETURN false;\n  END IF;\n",
+        routes = arm.routes
     )
 }
 

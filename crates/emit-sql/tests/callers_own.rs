@@ -584,3 +584,22 @@ fn a_role_check_does_not_count_a_grants_holder_as_holding_the_role() {
     let check = defs.iter().find(|d| d.name == "is_tenant_member").expect("the role check");
     assert!(!check.create_sql().contains("_reach("), "a grant gives reach, not the role:\n{}", check.create_sql());
 }
+
+#[test]
+fn every_function_written_in_plpgsql_keeps_a_generic_plan_and_no_sql_function_names_one() {
+    let (mut kept, mut inlined) = (0, 0);
+    for e in emitted() {
+        for f in &e.defs {
+            let text = f.create_sql();
+            let pinned = text.contains("\nSET plan_cache_mode = force_generic_plan\nAS $$\n");
+            if text.contains("\nLANGUAGE plpgsql\n") {
+                kept += 1;
+                assert!(pinned, "{}: a PL/pgSQL function keeps its plans, so each must be generic:\n{text}", e.path);
+            } else {
+                inlined += 1;
+                assert!(!pinned, "{}: a SQL function is planned with its caller and names no plan mode:\n{text}", e.path);
+            }
+        }
+    }
+    assert!(kept > 100 && inlined > 100, "{kept} PL/pgSQL functions, {inlined} SQL ones");
+}

@@ -111,7 +111,10 @@ fn settings_memory(tx: &mut Transaction<'_>) -> i64 {
 }
 
 fn memo_bytes(tx: &mut Transaction<'_>, at: &Installed) -> i64 {
-    let names: Vec<String> = [at.memo(), format!("{}_head", at.memo())].into_iter().chain((0..8).map(|slot| format!("{}_{slot}", at.memo()))).collect();
+    let names: Vec<String> = [at.memo(), format!("{}_head", at.memo())]
+        .into_iter()
+        .chain((0..8).flat_map(|slot| [format!("{}_{slot}", at.memo()), format!("{}_p{slot}", at.memo())]))
+        .collect();
     let reads: Vec<String> = names.iter().map(|name| format!("coalesce(length(current_setting('{name}', true)), 0)")).collect();
     count(tx, &format!("SELECT ({})::bigint", reads.join(" + ")))
 }
@@ -215,10 +218,13 @@ fn a_change_between_statements_counts_after_every_slot_has_been_taken_and_given_
 
 #[test]
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
-fn a_statement_whose_ancestors_are_never_shared_stops_asking_the_memo_and_one_that_shares_keeps_it() {
+fn a_statement_stops_keeping_ancestors_or_paths_that_are_never_asked_twice_and_keeps_those_that_are() {
     let mut db = connect();
-    for (tag, ancestors, state) in [("shares", 3, "+"), ("never", 500, "-")] {
+    for (tag, ancestors, shared_paths, state) in [("shares", 3, false, 'p'), ("never", 500, false, '-'), ("paths", 500, true, 'a')] {
         let at = install(&mut db, tag, 500, ancestors);
+        if shared_paths {
+            db.batch_execute(&format!("UPDATE {}.doc_lends SET trail = 'p' || (substr(borrower_id, 2)::integer % 3)", at.rows)).expect("three paths");
+        }
         let mut tx = db.transaction().expect("a transaction");
         as_caller(&mut tx, ANN, SLOTS);
         assert_eq!(borrowers_read(&mut tx, &at), 500);
@@ -226,14 +232,25 @@ fn a_statement_whose_ancestors_are_never_shared_stops_asking_the_memo_and_one_th
         let marks: Vec<(char, char)> = dir
             .split('\u{2}')
             .filter_map(|before| before.chars().rev().take(2).collect::<Vec<_>>().try_into().ok().map(|[s, d]: [char; 2]| (d, s)))
-            .filter(|(_, s)| *s == '+' || *s == '-')
+            .filter(|(_, s)| ['+', '-', 'a', 'p'].contains(s))
             .collect();
         let [(slot, mark)] = marks[..] else { panic!("{tag}: one token in {dir:?}") };
-        let held: String = tx.query_one(&format!("SELECT coalesce(current_setting('{}_{slot}', true), '')", at.memo()), &[]).expect("the slot").get(0);
+        let kept = |tx: &mut Transaction<'_>, name: String| -> String {
+            tx.query_one(&format!("SELECT coalesce(current_setting('{name}', true), '')"), &[]).expect("a slot").get(0)
+        };
+        let ancestors_kept = kept(&mut tx, format!("{}_{slot}", at.memo()));
+        let paths_kept = kept(&mut tx, format!("{}_p{slot}", at.memo()));
         tx.rollback().expect("rollback");
-        assert_eq!(mark.to_string(), state, "{tag}: the statement's one token is marked {state} in {dir:?}");
-        assert_eq!(held.is_empty(), state == "-", "{tag}: a token that stopped keeps nothing, one that shares keeps its answers: {} bytes", held.len());
         at.remove(&mut db);
+        assert_eq!(mark, state, "{tag}: the statement's one token is marked {state} in {dir:?}");
+        assert_eq!(
+            ancestors_kept.is_empty(),
+            state == 'a' || state == '-',
+            "{tag}: ancestors kept only while they are asked twice: {} bytes",
+            ancestors_kept.len()
+        );
+        assert_eq!(paths_kept.is_empty(), state == 'p' || state == '-', "{tag}: paths kept only while they are asked twice: {} bytes", paths_kept.len());
+        assert_eq!(paths_kept.starts_with('h'), state == 'a', "{tag}: a path asked twice is answered from the memo");
     }
 }
 
@@ -293,4 +310,119 @@ fn the_form_9_0_0_called_answers_as_the_one_a_policy_calls() {
         assert_eq!((&earlier, &earlier), (&without_a_statement, &with_one), "{claims}: every form answers alike");
     }
     at.remove(&mut db);
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn rows_sharing_an_ancestor_keep_each_path_its_own_answer_and_a_path_shared_is_judged_once() {
+    let mut db = connect();
+    let at = install(&mut db, "paths", 0, 1);
+    four_paths(&mut db, &at);
+    let asked = |tx: &mut Transaction<'_>, token: &str| -> Vec<Option<bool>> {
+        tx.query(
+            &format!("SELECT {}.doc_composition_lent('p' || lpad(g::text, 4, '0'), 'read', 'f1', {token}) FROM generate_series(1, 48) g ORDER BY g", at.auth),
+            &[],
+        )
+        .expect("the composition asked for every borrower")
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+    };
+    let slots = (0..8)
+        .flat_map(|n| {
+            [format!("coalesce(current_setting('{}_{n}', true), '')", at.memo()), format!("coalesce(current_setting('{}_p{n}', true), '')", at.memo())]
+        })
+        .collect::<Vec<_>>()
+        .join(" || ");
+    let mut seen = Vec::new();
+    for claims in [ANN, BOB] {
+        let mut tx = db.transaction().expect("a transaction");
+        as_caller(&mut tx, claims, SLOTS);
+        let alone = asked(&mut tx, "NULL");
+        let shared = asked(&mut tx, "(SELECT gen_random_uuid()::text)");
+        let kept: String = tx.query_one(&format!("SELECT {slots}"), &[]).expect("the slots").get(0);
+        tx.rollback().expect("rollback");
+        seen.push((claims, alone, shared, kept));
+    }
+    at.remove(&mut db);
+    for (claims, alone, shared, _) in &seen {
+        assert_eq!(shared, alone, "{claims}: every borrower answers with the statement token as it does judged on its own");
+    }
+    let [(_, ann, _, ann_kept), (_, bob, _, bob_kept)] = &*seen else { panic!("two callers") };
+    assert_eq!(ann, &four_paths_answer(), "only the path whose hop needs a rule nobody holds refuses the ancestor's reader");
+    assert!(bob.iter().all(|a| *a == Some(false)), "the ancestor refuses the other caller whatever the path: {bob:?}");
+    assert_eq!(ann_kept.matches('\u{7}').count(), 4, "each of the four paths is kept once, the NULL one among them: {ann_kept:?}");
+    assert_eq!(ann_kept.matches('\u{5}').count(), 1, "the one ancestor is kept once: {ann_kept:?}");
+    assert_eq!(bob_kept.matches('\u{7}').count(), 0, "no path is judged behind an ancestor that refuses: {bob_kept:?}");
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn every_plpgsql_function_installed_keeps_generic_plans() {
+    let mut db = connect();
+    let at = install(&mut db, "plans", 3, 1);
+    let rows = db
+        .query(
+            "SELECT p.proname::text, l.lanname::text, coalesce('plan_cache_mode=force_generic_plan' = ANY(p.proconfig), false)
+               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+              WHERE n.nspname = $1 ORDER BY 1",
+            &[&at.auth],
+        )
+        .expect("the installed functions");
+    at.remove(&mut db);
+    let plpgsql: Vec<(String, bool)> = rows.iter().filter(|r| r.get::<_, String>(1) == "plpgsql").map(|r| (r.get(0), r.get(2))).collect();
+    assert!(plpgsql.len() >= 3, "the composition, its earlier form and its level function are PL/pgSQL: {plpgsql:?}");
+    assert!(plpgsql.iter().all(|(_, pinned)| *pinned), "each keeps generic plans: {plpgsql:?}");
+}
+
+fn four_paths(db: &mut Client, at: &Installed) {
+    db.batch_execute(&format!(
+        "SET search_path = {rows};
+         INSERT INTO docs SELECT 'p' || lpad(g::text, 4, '0'), 'e1', 'zed', '{{read.lend}}' FROM generate_series(1, 48) g;
+         INSERT INTO doc_lends SELECT 'p' || lpad(g::text, 4, '0'), 'ancestor-000000000001', 'f1', (ARRAY['tA', 'tB', NULL, 'tC'])[1 + g % 4] FROM generate_series(1, 48) g;
+         INSERT INTO trail_hops VALUES ('tA', NULL, 'read.missing', 'claim', NULL), ('tC', NULL, 'read.lend', 'claim', NULL);
+         RESET search_path;",
+        rows = at.rows
+    ))
+    .expect("borrowers on one ancestor, over four paths");
+}
+
+fn four_paths_answer() -> Vec<Option<bool>> {
+    (1..=48).map(|g| Some(g % 4 != 0)).collect()
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn a_definers_schema_no_setting_can_name_judges_a_path_only_behind_an_ancestor_that_admits() {
+    let mut db = connect();
+    let at = install(&mut db, "Lean", 0, 1);
+    four_paths(&mut db, &at);
+    let body: String = db
+        .query_one(
+            "SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = lower($1) AND p.proname = 'doc_composition_lent' AND p.pronargs = 4",
+            &[&at.auth],
+        )
+        .expect("the composition")
+        .get(0);
+    let mut seen = Vec::new();
+    for claims in [ANN, BOB] {
+        let mut tx = db.transaction().expect("a transaction");
+        as_caller(&mut tx, claims, SLOTS);
+        let asked: Vec<Option<bool>> = tx
+            .query(
+                &format!("SELECT {}.doc_composition_lent('p' || lpad(g::text, 4, '0'), 'read', 'f1', (SELECT gen_random_uuid()::text)) FROM generate_series(1, 48) g ORDER BY g", at.auth),
+                &[],
+            )
+            .expect("the composition asked for every borrower")
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let read = count(&mut tx, &format!("SELECT count(*) FROM {}.docs WHERE id LIKE 'p%'", at.rows));
+        tx.rollback().expect("rollback");
+        seen.push((asked, read));
+    }
+    at.remove(&mut db);
+    assert!(!body.contains("set_config("), "a schema whose name is not lower case keeps no memo:\n{body}");
+    assert_eq!(seen[0], (four_paths_answer(), 36), "the ancestor's reader: only the path whose hop needs a rule nobody holds refuses");
+    assert_eq!(seen[1], (vec![Some(false); 48], 0), "the ancestor refuses the other caller whatever the path");
 }

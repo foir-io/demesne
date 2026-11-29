@@ -8,8 +8,10 @@ Postgres computes once for the statement, as its last argument, `p_statement`,
 and the function keeps each ancestor's answer under it in transaction-local
 settings while the statement runs. Rows that share an ancestor pay for one
 judgment of its rule: over 3000 rows and three ancestors, a list read went from
-55 to 24 µs a row and an update from 476 to 155; with every row its own
-ancestor, the cost is unchanged. The memo uses a fixed set of setting names per
+58 to 27 µs a row and an update from 505 to 173; with every row its own
+ancestor, the cost is unchanged. A statement that asks about one row pays to set
+the memo up, about 13 µs a call site: a point read went from about 207 to 249
+µs. The memo uses a fixed set of setting names per
 function (a directory, its head and eight slots of at most 64 answers), so
 nothing grows however many statements run. It is keyed by the exact text of
 the claims, each `request.<name>` setting the rule reads and the statement's
@@ -21,11 +23,26 @@ checks that every public function is one a policy calls name it as their one
 exception, and match a call by its number of arguments. The emitter orders the
 two forms, and the manifest names the policies that call each, by the same count
 wherever a name is shared. The release check now also holds this release to
-9.0.0: every function 9.0.0 emits for a spec, this release emits still. `memo_pg` checks the memo against forced
-parallel plans, 10,000 statements in a transaction and in a session, inputs
-changed within a statement and slots given again after a change; the chain grid
-answers alike under a forced parallel plan; write-reach still reads the call as
-one term. The release check states the change.
+9.0.0: every function 9.0.0 emits for a spec, this release emits still.
+`memo_pg` checks the memo against forced parallel plans, 10,000 statements in
+a transaction and in a session, inputs changed within a statement and slots
+given again after a change; the chain grid answers alike under a forced
+parallel plan; write-reach still reads the call as one term. The release check
+states the change.
+
+A route's path is judged only when its ancestor admits, and its answer is kept
+under the path's key in eight slots of its own, so rows that share a path share
+one judgment of its hops: over three ancestors and three paths that each ask a
+hop, a list read went from 29 to 11 µs a row and an update from 184 to 85. A
+token stops keeping ancestors and paths that are never asked twice, each on its
+own, so a statement whose ancestors are all different still shares its paths.
+Every function demesne writes in PL/pgSQL is declared `SET plan_cache_mode =
+force_generic_plan`: such a function is PL/pgSQL to keep its plans, and Postgres
+replanned a large path check on every call while its fresh plans, folded by a
+value that was false for most rows, looked cheaper than a kept one. Triggers set
+no plan mode. `memo_pg` checks rows that share an ancestor over four paths, a
+NULL one among them, answer as they do alone, with each path kept once; the
+release check states the plan mode.
 
 A helper that returns a set, such as a declared closure's `<closure>_descendants`
 and `_ancestors` or a grant's `_set`, is emitted as valid PL/pgSQL when a chain

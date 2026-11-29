@@ -68,7 +68,7 @@ exit: 0
     },
     {
       "object": "function auth.notes_admits(text, jsonb)",
-      "digest": "3b659d92173891508d03659b6c9cd5e2b2ba54884296e394d8f078148f36136a"
+      "digest": "9f4dff4bcd359c4c854a9667acec92c0d66940bfc09c18b5005f3ec69d66f6f8"
     },
     {
       "object": "policy notes_select on public.notes",

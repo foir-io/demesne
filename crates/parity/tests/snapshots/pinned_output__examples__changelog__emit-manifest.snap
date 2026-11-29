@@ -120,7 +120,7 @@ exit: 0
     },
     {
       "object": "function auth.notes_admits(text, jsonb)",
-      "digest": "d26e7200ef203e255859820d93783c1bdf57f0c91f558b849dc8dcc74cb5ce30"
+      "digest": "1b4486e486b331dcc78e4ad831e9832182c2a3318ff5338481941d355a78d13a"
     },
     {
       "object": "function auth.notes_obj_changelog()",

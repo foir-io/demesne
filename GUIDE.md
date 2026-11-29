@@ -1544,30 +1544,45 @@ judges each ancestor once a statement. The policy passes it a token,
 `(SELECT gen_random_uuid()::text)`, which Postgres computes once for the
 statement, and the function keeps each ancestor's answer under that token while
 the statement runs. A thousand rows that share one ancestor pay for one
-judgment of its rule. Nothing is kept from one statement to the next, so a
-change at any hop counts in the next statement of the same transaction. A hop
-on a path is still judged for each route, and each hop judged live costs as it
-did. On a development machine, with 3000 rows over three ancestors, a list read
-went from 55 to 24 µs a row and an update from 476 to 155. With every row its
-own ancestor, the cost is what it was: 31 and 503 µs a row before, 30 and 462
-after. The helper functions a chain calls are PL/pgSQL, so that their plans are
-kept. Measure on your own data before you put a chain on a list read.
+judgment of its rule. A route's path is judged only when its ancestor admits,
+and its answer is kept the same way, under the path's key: a path reads nothing
+of the row but its key, so rows that share a path share one judgment of its
+hops. Nothing is kept from one statement to the next, so a change at any hop
+counts in the next statement of the same transaction. On a development machine,
+with 3000 rows over three ancestors, a list read went from 58 to 27 µs a row and
+an update from 505 to 173; over three ancestors and three paths that each ask a
+hop, from 61 to 11 and from 526 to 85. With every row its own ancestor, the cost
+is what it was: 33 and 534 µs a row before, 33 and 494 after. A statement that
+asks about one row shares nothing and pays to set the memo up, about 13 µs for
+each call site it asks on the same machine, so a point read went from about 207
+to 249 µs. Measure on your own data before you put a chain on a list read.
+
+Every function demesne writes in PL/pgSQL, a chain's helpers among them, is
+written so to keep its plans, and each is declared with
+`SET plan_cache_mode = force_generic_plan`. Postgres would otherwise plan a
+statement afresh for each call for as long as those fresh plans look cheaper
+than a kept one, which a large rule with a value that folds it away can keep
+doing for every call. Triggers are not functions of this kind and set no plan
+mode.
 
 The answers live in transaction-local settings named after the function:
-`demesne.<definers schema>.<function>.memo` and `.memo_head`, and eight slots,
-`.memo_0` to `.memo_7`. That is a fixed set of names however many statements
-run, which matters because a session never frees a setting's name. Each slot
-holds one token's answers, at most 64. A new token takes the next slot in turn,
-so the eight cover the call sites one statement asks: an update asks its edit
-rule's composition and its read rule's, in its check as well as its filter. A
-token whose first 64 ancestors are never asked twice stops using the memo for
-the rest of its statement. The answers are kept with the exact text of the
-claims, of each `request.<name>` setting the rule reads, and of the statement's
-start time; if any of them changes, even within a statement, the memo starts
-again. Postgres runs the function in no parallel worker, since it is labelled
-PARALLEL UNSAFE, as every function demesne emits is. A definers schema or
-function whose name is not in lower case keeps no memo, since a setting's name
-is folded to lower case and two such names could meet.
+`demesne.<definers schema>.<function>.memo` and `.memo_head`, eight slots for
+ancestors, `.memo_0` to `.memo_7`, and, where a route has a path, eight for
+paths, `.memo_p0` to `.memo_p7`. That is a fixed set of names however many
+statements run, which matters because a session never frees a setting's name.
+Each slot holds one token's answers, at most 64. A new token takes the next slot
+in turn, so the eight cover the call sites one statement asks: an update asks
+its edit rule's composition and its read rule's, in its check as well as its
+filter. A token whose first 64 ancestors are never asked twice stops keeping
+ancestors, and one whose first 64 paths are never asked twice stops keeping
+paths, each for the rest of its statement; one that keeps neither stops asking
+the memo. The answers are kept with the exact text of the claims, of each
+`request.<name>` setting the rule reads, and of the statement's start time; if
+any of them changes, even within a statement, the memo starts again. Postgres
+runs the function in no parallel worker, since it is labelled PARALLEL UNSAFE,
+as every function demesne emits is. A definers schema or function whose name is
+not in lower case keeps no memo, since a setting's name is folded to lower case
+and two such names could meet.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it
