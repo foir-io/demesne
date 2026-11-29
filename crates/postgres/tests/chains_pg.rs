@@ -545,6 +545,57 @@ fn the_policy_answers_as_the_rule_says_for_every_caller_row_and_operation() {
 
 #[test]
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn a_set_the_chain_reaches_installs_and_answers_its_rows() {
+    let mut db = connect();
+    let (rows, auth) = ("demesne_chain_set_rows", "demesne_chain_set_auth");
+    let src = format!(
+        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nclosure paths(anc, des)\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation beneath: member via closure paths(anc, des) on folder_id from claim folder_id missing deny\n  relation above: member via closure paths(des, anc) on folder_id from claim folder_id missing deny\n  relation lent: member via composition doc_lends(borrower_id, lender_id) slot field from param path trail along (every h in trail_hops(trail) ((@slot(kind, \"claim\") and @slot(rule held rules_held)) + (@slot(kind, \"live\") and @holds_at(doc_id, rule slot field for select))))\n  permission view = beneath + above + some r in rules_live prefix \"read.\" held rules_held (every s in rule_slots(rule) where role = \"require\" (@slot(kind, \"lend\") and lent)) @rls maps select\n}}\n"
+    );
+    let s = demesne_syntax::parse(&src).unwrap_or_else(|e| panic!("the spec parses: {e}\n{src}"));
+    demesne_emit_sql::validate(&s).unwrap_or_else(|e| panic!("the spec validates: {e}"));
+    let sql = demesne_emit_sql::Sql::new(&s);
+    let (defs, rls) = (sql.emit_definers().expect("the definers compile"), sql.emit_rls().expect("the policies compile"));
+    db.batch_execute(&format!(
+        "DROP SCHEMA IF EXISTS {rows} CASCADE; DROP SCHEMA IF EXISTS {auth} CASCADE; CREATE SCHEMA {rows}; CREATE SCHEMA {auth};
+         DO $$ BEGIN CREATE ROLE {CALLER} NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+         SET search_path = {rows};
+         CREATE TABLE docs (id text PRIMARY KEY, estate_id text, folder_id text, rules_live text[]);
+         CREATE TABLE paths (anc text, des text);
+         CREATE TABLE rule_slots (rule text, role text, kind text, param text);
+         CREATE TABLE doc_lends (borrower_id text, lender_id text, field text, trail text);
+         CREATE TABLE trail_hops (trail text, doc_id text, rule text, kind text, field text);
+         INSERT INTO paths VALUES ('f1', 'f1'), ('f1', 'f2'), ('f2', 'f2'), ('f3', 'f3');
+         INSERT INTO docs VALUES ('below', 'e1', 'f2', '{{}}'), ('lender', 'e1', 'f1', '{{}}'), ('borrower', 'e1', 'f9', '{{read.lend}}');
+         INSERT INTO rule_slots VALUES ('read.lend', 'require', 'lend', 'f1');
+         INSERT INTO doc_lends VALUES ('borrower', 'below', 'f1', 't1');
+         RESET search_path;"
+    ))
+    .expect("fresh schemas and tables");
+    for stmt in [demesne_emit_sql::definers_sql(&defs), rls.enablement_sql(), rls.policy_sql(CALLER)] {
+        db.batch_execute(&stmt).unwrap_or_else(|e| panic!("apply: {:?}", e.as_db_error().map(|d| (d.message(), d.where_()))));
+    }
+    db.batch_execute(&format!("GRANT USAGE ON SCHEMA {rows}, {auth} TO {CALLER}; GRANT SELECT ON {rows}.docs TO {CALLER}; SET search_path = {rows};"))
+        .expect("grants");
+    let asked = |db: &mut Client, folder: &str, sql: &str| {
+        let mut tx = db.transaction().expect("a transaction");
+        let claims = format!("{{\"sub\":\"ann\",\"estate_id\":\"e1\",\"rules_held\":[\"read.lend\"],\"folder_id\":\"{folder}\"}}");
+        tx.execute("SELECT set_config('request.jwt.claims', $1, true)", &[&claims]).expect("the claims");
+        tx.batch_execute(&format!("SET LOCAL ROLE {CALLER}")).expect("the caller role");
+        let got = ids(&mut tx, sql);
+        tx.rollback().expect("rollback");
+        got
+    };
+    let set = |items: &[&str]| items.iter().map(ToString::to_string).collect::<BTreeSet<_>>();
+    assert_eq!(asked(&mut db, "f1", &format!("SELECT {auth}.paths_descendants('f1')")), set(&["f1", "f2"]), "the caller's own node answers its rows");
+    assert_eq!(asked(&mut db, "f2", &format!("SELECT {auth}.paths_ancestors('f2')")), set(&["f1", "f2"]), "and the other way");
+    assert_eq!(asked(&mut db, "f2", &format!("SELECT {auth}.paths_descendants('f1')")), set(&[]), "another node answers nothing");
+    assert_eq!(asked(&mut db, "f1", "SELECT id FROM docs"), set(&["below", "borrower", "lender"]), "the rows beneath and above, and the borrower of one");
+    assert_eq!(asked(&mut db, "f3", "SELECT id FROM docs"), set(&[]), "a node with nothing on either side reads nothing");
+    db.batch_execute(&format!("RESET search_path; DROP SCHEMA {rows} CASCADE; DROP SCHEMA {auth} CASCADE;")).expect("drop the schemas");
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
 fn a_change_at_a_middle_hop_ends_or_gives_access_in_the_same_transaction() {
     let mut db = connect();
     let at = install(&mut db, "middle");

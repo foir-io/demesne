@@ -40,6 +40,7 @@ fn kept_plan(f: &mut GenFn) {
     if !f.raw_body {
         f.body = match f.bound.as_ref().and_then(|bound| bound.remembered.clone()) {
             Some(remembered) => remembered,
+            None if f.returns.starts_with("SETOF") => format!("#variable_conflict use_column\nBEGIN\n  RETURN QUERY SELECT {};\nEND", f.body),
             None => format!("#variable_conflict use_column\nBEGIN\n  RETURN {};\nEND", f.body),
         };
     } else if f.returns.starts_with("TABLE") && f.body.trim_start().starts_with("SELECT ") {

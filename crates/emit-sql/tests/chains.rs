@@ -251,6 +251,46 @@ fn only_the_functions_something_calls_are_emitted_and_those_a_chain_calls_keep_t
 }
 
 #[test]
+fn a_set_a_chain_reaches_is_returned_as_a_query() {
+    let down = "member via closure paths(anc, des) on folder_id from claim folder_id missing allow";
+    let up = "member via closure paths(des, anc) on folder_id from claim folder_id missing deny";
+    let with_closures = |src: String| {
+        src.replace("object doc {", "closure paths(anc, des)\nobject doc {")
+            .replace("  permission view", &format!("  relation beneath: {down}\n  relation above: {up}\n  permission view"))
+    };
+    let src = with_closures(spec("  nested 0", &path(), &format!("beneath + above + {VIEW}")));
+    let (_, defs) = compiled(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let own = "p_node = (SELECT NULLIF(current_setting('request.jwt.claims', true), '')::json ->> 'folder_id')";
+    for (name, returned, bound) in [("paths_descendants", "des", "anc"), ("paths_ancestors", "anc", "des")] {
+        let helper = named(&defs, name);
+        let text = helper.create_sql();
+        assert_eq!(helper.language, Language::Plpgsql, "{text}");
+        assert!(
+            text.contains(&format!(
+                "RETURNS SETOF text\nLANGUAGE plpgsql\nSTABLE\nSTRICT\nSECURITY DEFINER\nSET search_path = public, pg_temp\nAS $$\n#variable_conflict use_column\nBEGIN\n  RETURN QUERY SELECT {returned} FROM paths WHERE {bound} = p_node AND {own};\nEND\n$$;"
+            )),
+            "{text}"
+        );
+    }
+    let undeclared = with_closures(spec("  nested 0", &path(), &format!("beneath + above + {VIEW}"))).replace("closure paths(anc, des)\n", "");
+    let (_, defs) = compiled(&undeclared).unwrap_or_else(|e| panic!("{e}\n{undeclared}"));
+    let reach = named(&defs, "paths_reachable").create_sql();
+    assert!(
+        reach.contains("RETURNS boolean\nLANGUAGE plpgsql\nSTABLE\nSTRICT\nSECURITY DEFINER\nSET search_path = public, pg_temp\nAS $$\n#variable_conflict use_column\nBEGIN\n  RETURN EXISTS (SELECT 1 FROM paths WHERE "),
+        "a value the chain reaches is returned as itself:\n{reach}"
+    );
+    let unchained =
+        format!("beneath + above + {}", VIEW.replace(" and none s in rule_slots(rule) where role = \"except\" (@slot(kind, \"lend\") and lent)", ""));
+    let src = with_closures(spec("", "", &unchained));
+    let (_, defs) = compiled(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let helper = named(&defs, "paths_descendants");
+    assert_eq!((helper.language, helper.raw_body), (Language::Sql, false), "with no chain a set stays a plain SQL function:\n{}", helper.create_sql());
+    assert!(helper.create_sql().contains(&format!(
+        "LANGUAGE sql\nSTABLE\nSTRICT\nSECURITY DEFINER\nSET search_path = public, pg_temp\nAS $$\n  SELECT des FROM paths WHERE anc = p_node AND {own};\n$$;"
+    )));
+}
+
+#[test]
 fn a_chain_is_refused_where_nothing_could_judge_it() {
     let hop = "@holds_at(doc_id, rule slot field)";
     let cases = [

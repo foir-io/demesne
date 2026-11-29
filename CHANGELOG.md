@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+A helper that returns a set, such as a declared closure's `<closure>_descendants`
+and `_ancestors` or a grant's `_set`, is emitted as valid PL/pgSQL when a chain
+reaches it: `RETURN QUERY SELECT <body>;`. On a spec with a `path … along`
+composition, every helper the chain calls becomes PL/pgSQL so that its plan is
+kept, and 9.0.0 wrapped a set's body as `RETURN <body>;`, which Postgres refuses
+when the function is created ("RETURN cannot have a parameter in function
+returning set"). `chains_pg` installs a chain that reads a closure both ways
+and calls its two helpers.
+
 ## v9.0.0
 
 A `some` whose brackets read nothing of the bound element (no `@element`, no
