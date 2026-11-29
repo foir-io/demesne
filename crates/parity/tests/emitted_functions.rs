@@ -17,6 +17,39 @@ fn body(stmt: &str) -> &str {
     stmt.find("AS $").map_or(stmt, |at| &stmt[at..])
 }
 
+fn arity_of(from_paren: &str) -> Option<usize> {
+    let (mut depth, mut quoted, mut commas) = (0usize, false, 0usize);
+    for (at, c) in from_paren.char_indices() {
+        match (c, quoted) {
+            ('\'', _) => quoted = !quoted,
+            ('(', false) => depth += 1,
+            (')', false) if depth == 1 => return Some(commas + usize::from(!from_paren[1..at].trim().is_empty())),
+            (')', false) => depth = depth.checked_sub(1)?,
+            (',', false) if depth == 1 => commas += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn arity(sig: &str) -> usize {
+    sig.split_once('(').map_or(0, |(_, rest)| rest.trim_end_matches(')').split(',').filter(|t| !t.trim().is_empty()).count())
+}
+
+fn calls_with(text: &str, call: &str, arity: usize) -> bool {
+    text.match_indices(call).any(|(at, _)| arity_of(&text[at + call.len() - 1..]) == Some(arity))
+}
+
+fn the_earlier_form_of_a_composition(o: &Object, sig: &str, stmts: &[(Object, String)]) -> bool {
+    let name = sig.split('(').next().unwrap_or_default();
+    let later = stmts.iter().any(|(other, text)| {
+        matches!(other, Object::Function(s) if s.split('(').next() == Some(name) && arity(s) == arity(sig) + 1) && text.contains("p_statement text)")
+    });
+    let passes_null =
+        stmts.iter().any(|(other, text)| other == o && calls_with(body(text), &format!("{name}("), arity(sig) + 1) && body(text).contains(", NULL);"));
+    later && passes_null
+}
+
 fn kept_because(o: &Object, sig: &str, stmts: &[(Object, String)], lists: &ExecuteLists, surface: &str) -> Option<&'static str> {
     if lists.callable.contains(sig) {
         return Some("callable");
@@ -25,13 +58,15 @@ fn kept_because(o: &Object, sig: &str, stmts: &[(Object, String)], lists: &Execu
         return Some("grantable");
     }
     let call = format!("{}(", sig.split('(').next().unwrap_or_default());
-    let by = |kind: fn(&Object) -> bool| stmts.iter().any(|(other, text)| kind(other) && other != o && body(text).contains(&call));
+    let by = |kind: fn(&Object) -> bool| stmts.iter().any(|(other, text)| kind(other) && other != o && calls_with(body(text), &call, arity(sig)));
     if by(|x| matches!(x, Object::Policy { .. })) {
         Some("a policy")
     } else if by(|x| matches!(x, Object::Trigger { .. })) {
         Some("a trigger")
     } else if by(|x| matches!(x, Object::Function(_))) {
         Some("a function")
+    } else if the_earlier_form_of_a_composition(o, sig, stmts) {
+        Some("the earlier form of a composition, kept for 9.0.0's callers")
     } else {
         surface.contains(&call).then_some("a generated check")
     }
@@ -71,7 +106,9 @@ fn every_emitted_function_is_callable_grantable_or_called_by_what_the_spec_emits
     }
     assert!(wrong.is_empty(), "{} functions:\n{}", wrong.len(), wrong.join("\n"));
     assert!(specs_read > 150, "only {specs_read} specs emitted");
-    for reason in ["callable", "grantable", "a policy", "a trigger", "a function", "a generated check"] {
+    for reason in
+        ["callable", "grantable", "a policy", "a trigger", "a function", "a generated check", "the earlier form of a composition, kept for 9.0.0's callers"]
+    {
         assert!(reasons.get(reason).copied().unwrap_or_default() > 0, "no function is kept as {reason}: {reasons:?}");
     }
 }

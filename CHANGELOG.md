@@ -1,5 +1,81 @@
 # Changelog
 
+## v9.1.0
+
+A composition judges each ancestor once a statement. The policy passes the
+composition's function a token, `(SELECT gen_random_uuid()::text)`, which
+Postgres computes once for the statement, as its last argument, `p_statement`,
+and the function keeps each ancestor's answer under it in transaction-local
+settings while the statement runs. Rows that share an ancestor pay for one
+judgment of its rule: over 3000 rows and three ancestors, a list read went from
+56 to 26 µs a row and an update from 493 to 170, on a development machine; with
+every row its own ancestor, the cost is unchanged (a list 32 µs a row either
+side, an update 522 before and 480 after). **A point read through a composition
+costs about 10 µs more than in 9.0.0, 6 to 9 percent: 157 to 159 µs a statement
+before and 167 to 171 after.** That is the cost of the per-statement token: the
+policy's sub-select, the uuid it computes, and the note a call makes the first
+time it sees a token, in `.memo_once`, since the memo is set up only on a
+token's second call. The memo uses a fixed set of setting names per function (a
+directory, its head and eight slots of at most 64 answers), so nothing grows
+however many statements run. It is keyed by the exact text of the claims, each
+`request.<name>` setting the rule reads and the statement's start time, so a
+change within a statement starts it again. A token that never shares stops using
+it. The function is PARALLEL UNSAFE, as every emitted function is. The form
+without `p_statement` stays, as a wrapper that passes NULL, so a caller of its
+own changes nothing and passing a token is opt-in; the checks that every public
+function is one a policy calls name it as their one exception, and match a call
+by its number of arguments. The emitter orders the two forms, and the manifest
+names the policies that call each, by the same count wherever a name is shared.
+The release check now also holds this release to 9.0.0: every function 9.0.0
+emits for a spec, this release emits still. `memo_pg` checks the memo against
+forced parallel plans, 10,000 statements in a transaction and in a session,
+inputs changed within a statement and slots given again after a change; the
+chain grid answers alike under a forced parallel plan; write-reach still reads
+the call as one term. The release check states the change.
+
+A route's path is judged only when its ancestor admits, and its answer is kept
+under the path's key in eight slots of its own, so rows that share a path share
+one judgment of its hops: over three ancestors and three paths that each ask a
+hop, a list read went from 60 to 11 µs a row and an update from 513 to 82,
+against 9.0.0. A token stops keeping ancestors and paths that are never asked
+twice, each on its own, so a statement whose ancestors are all different still
+shares its paths. Every function demesne writes in PL/pgSQL is declared `SET
+plan_cache_mode = force_generic_plan`: such a function is PL/pgSQL to keep its
+plans, and Postgres replanned a large path check on every call while its fresh
+plans, folded by a value that was false for most rows, looked cheaper than a
+kept one. Triggers set no plan mode. `memo_pg` checks rows that share an
+ancestor over four paths, a NULL one among them, answer as they do alone, with
+each path kept once; the release check states the plan mode.
+
+A helper that returns a set, such as a declared closure's `<closure>_descendants`
+and `_ancestors` or a grant's `_set`, is emitted as valid PL/pgSQL when a chain
+reaches it: `RETURN QUERY SELECT <body>;`. On a spec with a `path … along`
+composition, every helper the chain calls becomes PL/pgSQL so that its plan is
+kept, and 9.0.0 wrapped a set's body as `RETURN <body>;`, which Postgres refuses
+when the function is created ("RETURN cannot have a parameter in function
+returning set"). `chains_pg` installs a chain that reads a closure both ways
+and calls its two helpers.
+
+`validate` warns of a transient relation or an `@claim` test that a request
+carrying no such claim leaves undecided, in both directions. It refuses the
+request where an undecided term counts as holding: inside a `none`, inside a
+`some` or `every` under a `not`, or in the rule a composition's upper bound
+follows, so an exception by a composition whose rule holds such a term bars
+every request without the claim. It admits the request where a bare `not`,
+which reads an undecided term as false, widens the rule, which fails open. The
+warning names the term, its claim and the composition it is asked through, and
+changes nothing that is emitted. A claim every request carries is never
+missing: `--carries <key>,…` on every command that reads a spec, and
+`validate_warnings_carrying` and `validate_files_warnings_carrying`, take the
+set, and neither direction is named for one of its claims. `undecided_pg`
+checks over a grid of rules that a term is named as refusing exactly where a
+request without its claim is answered otherwise than one whose claim matches
+nothing, and as admitting exactly where the two are answered alike and a
+matching claim would refuse. The GUIDE's "What an absent claim leaves
+undecided" says what it cannot know. It also corrects the GUIDE's account of
+negation: a bare `not` reads a NULL claim as false, as it always has; a `none`
+bars on it.
+
 ## v9.0.0
 
 A `some` whose brackets read nothing of the bound element (no `@element`, no

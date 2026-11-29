@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use demesne_cli::{Files, OsFiles, Out, R, finish, load_specs, need, run_pure, spec_args, strip_flag, strip_repeated_flag};
+use demesne_cli::{Files, OsFiles, Out, R, finish, load_specs, need, run_pure, spec_args, strip_carries, strip_flag, strip_repeated_flag};
 use demesne_emit_sql::Sql;
 use demesne_gocompat::quote;
 use demesne_model::SpecExt;
@@ -113,10 +113,11 @@ fn scaffold_interactive(out: &mut Out, sc: &demesne_model::Schema) -> R {
 }
 
 fn cmd_check(out: &mut Out, args: &[String]) -> R {
-    need(args, 1, "<spec.demesne>")?;
-    let (paths, rest) = spec_args(args);
+    let (carried, args) = strip_carries(args)?;
+    need(&args, 1, "<spec.demesne>")?;
+    let (paths, rest) = spec_args(&args);
     let loaded = load_specs(&OsFiles, &paths)?;
-    out.warn_loaded(&paths, &loaded);
+    out.warn_loaded_carrying(&paths, &loaded, &carried);
     let s = loaded.spec();
     let dsn = dsn_arg(&rest, 0)?;
     let (sc, _, mut client) = introspect(&dsn)?;
@@ -221,10 +222,11 @@ fn report_global_assignments(out: &mut Out, s: &Spec, client: &mut postgres::Cli
 
 fn cmd_coverage(out: &mut Out, args: &[String]) -> R {
     let (exit_code, args) = strip_bool_flag(args, "exit-code");
+    let (carried, args) = strip_carries(&args)?;
     need(&args, 1, "<spec.demesne>")?;
     let (paths, rest) = spec_args(&args);
     let loaded = load_specs(&OsFiles, &paths)?;
-    out.warn_loaded(&paths, &loaded);
+    out.warn_loaded_carrying(&paths, &loaded, &carried);
     let s = loaded.spec();
     let dsn = dsn_arg(&rest, 0)?;
     let (sc, _, _) = introspect(&dsn)?;
@@ -254,10 +256,11 @@ fn cmd_diff(out: &mut Out, args: &[String]) -> R {
     let (exit_code, args) = strip_bool_flag(args, "exit-code");
     let (allow_path, args) = strip_flag(&args, "allow", "");
     let (roles, args) = strip_repeated_flag(&args, "grantee");
+    let (carried, args) = strip_carries(&args)?;
     need(&args, 1, "<spec.demesne>")?;
     let (paths, rest) = spec_args(&args);
     let loaded = load_specs(&OsFiles, &paths)?;
-    out.warn_loaded(&paths, &loaded);
+    out.warn_loaded_carrying(&paths, &loaded, &carried);
     let s = loaded.spec();
     let dsn = dsn_arg(&rest, 0)?;
     let compiled = Sql::new(s);

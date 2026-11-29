@@ -256,8 +256,11 @@ Permission expressions are a boolean algebra over the grant terms: union (`a + b
 / `a or b`), intersection (`a and b`), exclusion/negation (`a and not b`), and
 parentheses, with precedence union < intersection < `not`. So `viewer and member`,
 `viewer and not banned`, and `(owner + shared) and not banned` all compile to RLS.
-Negation is fail-closed: an exclusion whose condition can't be determined (a NULL
-claim) denies. A union-only expression is unchanged.
+A bare `not` reads a condition it can't determine (a NULL claim) as false, so
+the negation holds, and where it widens the rule that fails open. An exclusion
+written as `none`, or a `some` or `every` under a `not`, denies instead. "What
+an absent claim leaves undecided" below says which, and `validate` names the
+terms in both directions. A union-only expression is unchanged.
 
 A grant term names the class of grant it admits: `grantee:read` admits a grant
 whose access is `read`, and no other. A grant relation can say that one class
@@ -870,6 +873,62 @@ and valued from the row's column, which reads "a request whose claim lists this
 value". A set names one subject, so a relation cannot put it beside another,
 transient or standing.
 
+#### What an absent claim leaves undecided
+
+A relation to a transient subject compiles to `<column> = <claim>`, and
+`@claim("<key>", "<value>")` to `<claim> = '<value>'`. For a request that
+carries no such claim, either one is NULL: undecided, neither true nor false.
+Where the term widens a rule, an undecided answer refuses, as a false one
+would. Where it narrows, what happens depends on what holds the term:
+
+- **A bare `not` reads it as false.** `not acting_for` compiles to
+  `(…) IS NOT TRUE`, so a request with no `acting_for` claim passes it. Where
+  the `not` widens the rule, that fails open: a request that should carry the
+  claim, and lost it on the way, is admitted as one the term doesn't name.
+- **A `none`, a `some` or `every` under a `not`, and a composition's upper
+  bound count it as holding,** so the request is refused. An exception
+  `none s in … (@slot(kind, "delegate") and acting_for)` bars every request
+  that carries no `acting_for` claim. So does an exception by a composition
+  whose rule holds `acting_for` anywhere, since a composition that narrows is
+  asked by its upper bound, which counts what cannot be decided as reached
+  (see "Chains whose hops depend on the caller").
+
+`validate` warns of each such term, in both directions: where the undecided
+answer refuses the request, and where a bare `not` that widens the rule admits
+it. It gives the line, the claim, and, when the term is inside a
+composition's rule, the composition that asks for it:
+
+```text
+warning: docs.demesne: line 12: permission doc.view: borrowed is asked by its upper bound, and in the rule it follows, acting_for is undecided for a request that carries no "acting_for" claim (line 12): such a request counts as reaching every row it names, so it refuses the request
+warning: docs.demesne: line 9: permission doc.view: acting_for is undecided for a request that carries no "acting_for" claim, and the `not` over it reads an undecided term as false, so it admits such a request as if the term were false
+```
+
+The first is an exception by a composition, the second `view = owner and not
+acting_for`.
+
+The warning changes nothing that is emitted. To decide the term, give every
+request the claim, with a value no row holds when the request acts for nobody,
+or restate the rule so the term no longer narrows. A claim your sessions mint
+on every request cannot be missing, so name it with `--carries <key>,…` on
+`validate`, `emit`, `check`, `diff` or `coverage`, or in the set
+`validate_warnings_carrying` takes, and neither direction is named for it.
+
+What the warning cannot know:
+
+- **Which claims every request carries,** unless `--carries` says so. It names
+  only a transient subject's claim, which the session sets only for the
+  requests it decides on, and an `@claim` test. A standing subject's claim
+  (`sub`, say), the facts a `via conditions` relation compares (where an
+  undecided answer is meant to bar; see `nonempty`), and a row's NULL column
+  leave a term undecided in the same way, and are not named. Nor is a
+  `transient set`, which a missing claim makes an empty set, decided.
+- **Whether another term decides the rule first.** `@row(locked, "yes") and
+  acting_for` is false for every unlocked row, whatever the claim. The warning
+  names a term wherever it could leave the rule undecided.
+- **What lies past the one rule an upper bound follows.** For a composition,
+  it reads the rule the composition's upper bound inlines, and not that
+  rule's own compositions.
+
 ### `wildcard` — a NULL scope column on the *row* side
 
 The rule above is about a role assignment: NULL at a scope level means "every
@@ -1479,15 +1538,61 @@ a permission on one row, declare a `check` (see "Checks" below): it reads the
 stored row and answers what the policy does.
 
 **What a chain costs.** A row its own rule admits is judged inside the policy's
-statement. A row reached through a chain is judged behind a function, because
-the caller cannot read the closure, and the ancestor's whole rule is set up and
-run again for each such row. On Postgres 17, on a development machine, a row
-admitted directly cost about 18 µs, a row admitted through one hop about 85 µs,
-and each further hop judged live 34 to 47 µs more. No answer is kept between
-rows or statements, so a change at any hop counts in the same transaction. Each
-hop is judged inside the chain function's own statement, and the helper
-functions a chain calls are PL/pgSQL, so that their plans are kept. Measure on
-your own data before you put a chain on a list read.
+statement. A row reached through a chain, or through any composition, is judged
+behind a function, because the caller cannot read the closure. That function
+judges each ancestor once a statement. The policy passes it a token, `(SELECT
+gen_random_uuid()::text)`, which Postgres computes once for the statement, and
+the function keeps each ancestor's answer under that token while the statement
+runs. A thousand rows that share one ancestor pay for one judgment of its rule.
+A route's path is judged only when its ancestor admits, and its answer is kept
+the same way, under the path's key: a path reads nothing of the row but its key,
+so rows that share a path share one judgment of its hops. Nothing is kept from
+one statement to the next, so a change at any hop counts in the next statement
+of the same transaction. On a development machine, with 3000 rows over three
+ancestors, a list read went from 56 to 26 µs a row and an update from 493 to
+170; over three ancestors and three paths that each ask a hop, from 60 to 11 and
+from 513 to 82. With every row its own ancestor, the cost is what it was: 32 and
+522 µs a row before, 32 and 480 after. A point read through a composition costs
+about 10 µs more, 6 to 9 percent: 157 to 159 µs a statement before, 167 to 171
+after. That is the cost of the per-statement token: the policy's sub-select, the
+uuid it computes, and the note a call makes the first time it sees a token,
+since the memo is set up only on a token's second call. Measure on your own data
+before you put a chain on a list read.
+
+Every function demesne writes in PL/pgSQL, a chain's helpers among them, is
+written so to keep its plans, and each is declared with
+`SET plan_cache_mode = force_generic_plan`. Postgres would otherwise plan a
+statement afresh for each call for as long as those fresh plans look cheaper
+than a kept one, which a large rule with a value that folds it away can keep
+doing for every call. Triggers are not functions of this kind and set no plan
+mode.
+
+The answers live in transaction-local settings named after the function:
+`demesne.<definers schema>.<function>.memo` and `.memo_head`, eight slots for
+ancestors, `.memo_0` to `.memo_7`, and, where a route has a path, eight for
+paths, `.memo_p0` to `.memo_p7`, beside `.memo_once`, which notes the tokens
+asked once in at most 512 bytes. That is a fixed set of names however many
+statements run, which matters because a session never frees a setting's name.
+Each slot holds one token's answers, at most 64. A new token takes the next slot
+in turn, so the eight cover the call sites one statement asks: an update asks
+its edit rule's composition and its read rule's, in its check as well as its
+filter. A token whose first 64 ancestors are never asked twice stops keeping
+ancestors, and one whose first 64 paths are never asked twice stops keeping
+paths, each for the rest of its statement; one that keeps neither stops asking
+the memo. The answers are kept with the exact text of the claims, of each
+`request.<name>` setting the rule reads, and of the statement's start time; if
+any of them changes, even within a statement, the memo starts again. Postgres
+runs the function in no parallel worker, since it is labelled PARALLEL UNSAFE,
+as every function demesne emits is. A definers schema or function whose name is
+not in lower case keeps no memo, since a setting's name is folded to lower case
+and two such names could meet.
+
+The function takes the token as its last argument, `p_statement`. NULL judges
+each call on its own, which is what a function demesne emits passes when it
+calls one. The form without the argument, which earlier releases emitted, is
+still there and passes NULL, so a call of your own needs no change. To share
+answers across your own statement's rows, pass a value no other statement
+passes, as the policy does.
 
 A helper the policy calls for every row must check that it is asked about the
 caller, and parsing the claims for each call would cost more than the lookup it

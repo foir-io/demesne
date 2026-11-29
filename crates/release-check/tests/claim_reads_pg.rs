@@ -648,6 +648,14 @@ fn ddl_before(src: &str) -> Option<String> {
     Some(ddl)
 }
 
+fn ddl_v9(src: &str) -> Option<String> {
+    let s = demesne_syntax_v9::parse(src).ok()?;
+    demesne_emit_sql_v9::validate(&s).ok()?;
+    let mut ddl = String::new();
+    demesne_emit_sql_v9::Sql::new(&s).write_all_sql(&mut ddl).ok()?;
+    Some(ddl)
+}
+
 fn ddl_v4(src: &str) -> Option<(String, Option<demesne_emit_sql::Manifest>)> {
     let s = demesne_syntax_v4::parse(src).ok()?;
     demesne_emit_sql_v4::validate(&s).ok()?;
@@ -997,6 +1005,72 @@ fn weigh_differences(name: &str, claims: &[Option<String>], old: &Judged, new: &
     }
 }
 
+fn without_statement_arguments(sql: &str, names: &BTreeSet<String>) -> String {
+    let mut out = sql.to_string();
+    for name in names {
+        let call = format!("{name}(");
+        let mut from = 0;
+        while let Some(found) = out[from..].find(&call) {
+            let open = from + found + call.len() - 1;
+            let close = open + bound_ends(&out[open..]) - 1;
+            let args = &out[open + 1..close];
+            let last = [", (SELECT gen_random_uuid()::text)", ", NULL"].into_iter().find(|arg| args.ends_with(arg));
+            match last {
+                Some(arg) => {
+                    out.replace_range(close - arg.len()..close, "");
+                    from = close - arg.len();
+                }
+                None => from = close,
+            }
+        }
+    }
+    out
+}
+
+fn keeping_no_plan(now: &str) -> String {
+    now.replace("\nSET plan_cache_mode = force_generic_plan\nAS $$", "\nAS $$")
+}
+
+fn with_compositions_as_v1_1_0(now: &str, before: &str) -> (String, String) {
+    let name = |sig: &str| sig.split('(').next().unwrap_or_default().to_string();
+    let objects = |sql: &str| demesne_emit_sql::objects(sql).expect("the SQL splits into its objects");
+    let asked_once: BTreeSet<String> = objects(now)
+        .into_iter()
+        .filter_map(|(object, stmt)| match object {
+            demesne_emit_sql::Object::Function(sig) if stmt.contains(", p_statement text)\nRETURNS") => Some(name(&sig)),
+            _ => None,
+        })
+        .collect();
+    let without = |sql: &str| {
+        let mut out = sql.to_string();
+        for (object, stmt) in objects(sql) {
+            let demesne_emit_sql::Object::Function(sig) = &object else { continue };
+            if !asked_once.contains(&name(sig)) {
+                continue;
+            }
+            if let Some(whole) = [format!("{stmt};\n\n"), format!("{stmt};\n")].into_iter().find(|whole| out.contains(whole.as_str())) {
+                out = out.replacen(&whole, "", 1);
+            }
+            for grant in [
+                format!("GRANT EXECUTE ON FUNCTION {sig} TO PUBLIC;\n"),
+                format!("REVOKE EXECUTE ON FUNCTION {sig} FROM PUBLIC, authenticated;\n"),
+                format!("REVOKE EXECUTE ON FUNCTION {sig} FROM PUBLIC;\n"),
+            ] {
+                out = out.replacen(&grant, "", 1);
+            }
+        }
+        out
+    };
+    let tidy = |sql: String| {
+        let mut out = sql.trim_start_matches('\n').to_string();
+        while out.contains("\n\n\n") {
+            out = out.replace("\n\n\n", "\n\n");
+        }
+        out
+    };
+    (tidy(without_statement_arguments(&without(now), &asked_once)), tidy(without(before)))
+}
+
 fn without_functions_the_prune_rule_drops(before: &str, dropped: &BTreeSet<String>) -> String {
     let name = |sig: &str| sig.split('(').next().unwrap_or_default().to_string();
     let mut out = before.to_string();
@@ -1302,6 +1376,7 @@ fn the_sql_differs_from_v1_1_0_only_in_the_ways_this_release_states() {
     for (name, src) in specs() {
         match (ddl_now(&src), ddl_before(&src)) {
             (Some((s, now)), Some(before)) => {
+                let (now, before) = with_compositions_as_v1_1_0(&keeping_no_plan(&now), &before);
                 let before = with_triggers_searching_the_tables_schema(&before, s.table_schema());
                 let dropped: BTreeSet<String> =
                     demesne_emit_sql::Sql::new(&s).unused_definers().unwrap_or_else(|e| panic!("{name}: {e}")).into_iter().collect();
@@ -1318,7 +1393,7 @@ fn the_sql_differs_from_v1_1_0_only_in_the_ways_this_release_states() {
                 } else {
                     assert_eq!(
                         now_read, before_read,
-                        "{name}: the SQL changed beyond its claim reads, the callers its sets answer, pg_temp last, the triggers' tables schema, the functions since pruned, the parameters declared and named as ids retyped to the spec's ids, the store copy's renamed parameter, and the claims a definer reads from its call"
+                        "{name}: the SQL changed beyond its claim reads, the callers its sets answer, pg_temp last, the triggers' tables schema, the functions since pruned, the parameters declared and named as ids retyped to the spec's ids, the store copy's renamed parameter, the claims a definer reads from its call, the compositions that judge each ancestor once a statement, and the generic plans a PL/pgSQL function keeps"
                     );
                 }
                 compared += 1;
@@ -1429,4 +1504,35 @@ fn by_definer(sql: &str, s: &demesne_syntax::Spec, known: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[test]
+fn every_function_9_0_0_emits_for_a_spec_is_emitted_still() {
+    let functions = |sql: &str| -> BTreeSet<String> {
+        demesne_emit_sql::objects(sql)
+            .expect("the SQL splits into its objects")
+            .into_iter()
+            .filter_map(|(object, _)| match object {
+                demesne_emit_sql::Object::Function(sig) => Some(sig),
+                _ => None,
+            })
+            .collect()
+    };
+    let (mut compared, mut earlier_forms, mut gone) = (0, 0, Vec::new());
+    for (name, src) in every_spec() {
+        let (Some((_, now)), Some(before)) = (ddl_now(&src), ddl_v9(&src)) else { continue };
+        compared += 1;
+        let kept = functions(&now);
+        let arity = |sig: &str| sig.split_once('(').map_or(0, |(_, rest)| rest.trim_end_matches(')').split(',').filter(|a| !a.trim().is_empty()).count());
+        let later_form = |sig: &str| kept.iter().any(|other| other.split('(').next() == sig.split('(').next() && arity(other) == arity(sig) + 1);
+        for sig in functions(&before) {
+            earlier_forms += usize::from(kept.contains(&sig) && later_form(&sig));
+            if !kept.contains(&sig) {
+                gone.push(format!("{name}: {sig}"));
+            }
+        }
+    }
+    assert!(gone.is_empty(), "a function 9.0.0 emits that a caller may have written against is gone:\n{}", gone.join("\n"));
+    assert!(compared > 150, "only {compared} specs compared");
+    assert!(earlier_forms > 0, "a composition's earlier form, the one public function no policy calls, is kept in the corpus beside the form a policy calls");
 }

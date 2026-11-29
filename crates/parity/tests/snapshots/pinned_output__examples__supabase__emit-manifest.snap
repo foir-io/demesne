@@ -68,7 +68,7 @@ exit: 0
     },
     {
       "object": "function demesne.notes_admits(text, jsonb)",
-      "digest": "897e67e3515fc7b1f34f3add6640d5c4365b1f0f572b14009d996f2be241d083"
+      "digest": "807f6f1b778d1dd4dc5dbca1a24b070fc7118f9d105271f31973f0597b0ff328"
     },
     {
       "object": "policy notes_select on public.notes",

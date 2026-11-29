@@ -189,7 +189,7 @@ exit: 0
     },
     {
       "object": "function auth.assets_admits(text, jsonb)",
-      "digest": "f35b65716d78588673a6c1437717b3dc5f342c9a821b5da8c5b6bae64f994159"
+      "digest": "639032075587e1daaa2d01b38675cd7c8cedf84eb494abea2f8b3f75099612cb"
     },
     {
       "object": "function auth.crew_has_space_role(text, text, text)",
@@ -213,7 +213,7 @@ exit: 0
     },
     {
       "object": "function auth.spaces_admits(text, jsonb)",
-      "digest": "98d06e8fb41ac972d7ed60f7ea47aaf4d83f5c9daf43b6fb2c93526bb7ee2c70"
+      "digest": "ce08bbdf7a06b634adc6a0d757ea6b7c9d7ef674ef0f5ad2613d49c26b6a37ae"
     },
     {
       "object": "policy assets_delete on public.assets",

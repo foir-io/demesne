@@ -1,7 +1,7 @@
 use crate::chains::HOP;
 use crate::error::Error;
 use crate::genfn::{Arg, definer_call};
-use crate::{BORROWED, Binds, Borrow, CALL, Reads, Sql};
+use crate::{Asks, BORROWED, Binds, Borrow, CALL, Reads, Sql};
 use demesne_gocompat::{fmt_slice, quote};
 use demesne_model::SpecExt;
 use demesne_model::analysis::{
@@ -342,7 +342,7 @@ impl Sql<'_> {
     }
 
     fn rls_result(&self) -> R<RlsResult> {
-        let policy = Sql { borrow: Borrow::ByRows, ..*self };
+        let policy = Sql { borrow: Borrow::ByRows, asks: Asks::OncePerStatement, ..*self };
         policy.rls_policies()
     }
 
@@ -1012,6 +1012,7 @@ impl Sql<'_> {
             binds: Binds::Parameters,
             reads: Reads::PerStatement,
             borrow: Borrow::ByDefiner,
+            asks: Asks::PerCall,
         }
     }
 
@@ -1382,8 +1383,7 @@ impl Sql<'_> {
                 Ok(vec![format!("{}.{}({}, {}, {})", schema, e.table, self.id_claim(cust_claim), pk, quote_literal(access))])
             }
             Repr::Composition(vc) => {
-                let slot = vc.slot.as_ref().map(|(_, from)| format!(", {SLOT}.{from}")).unwrap_or_default();
-                let call = format!("{}.{}({}, {}{slot})", schema, self.composition_fn(obj, r), pk, quote_literal(access));
+                let call = self.composition_call(obj, r, vc, (schema, &pk, access));
                 let followed = self.given.is_some_and(|(given, _)| given == r.name);
                 let floor = self.given.is_some_and(|(_, floor)| floor);
                 Ok(vec![match (&vc.slot, followed) {
@@ -1491,6 +1491,24 @@ impl Sql<'_> {
             return call;
         }
         format!("({probe} AND {call})")
+    }
+
+    fn composition_call(&self, obj: &Object, r: &Relation, vc: &ViaComposition, (schema, pk, access): (&str, &str, &str)) -> String {
+        let slot = vc.slot.as_ref().map(|(_, from)| format!(", {SLOT}.{from}")).unwrap_or_default();
+        let (name, args) = (self.composition_fn(obj, r), format!("{pk}, {}{slot}", quote_literal(access)));
+        match (vc.path.is_some() && self.nest.is_some(), self.asked_once_per_statement()) {
+            (true, _) => format!("{schema}.{name}({args})"),
+            (false, true) => crate::chains::statement_call(schema, &name, &args),
+            (false, false) => format!("{schema}.{name}({args}, NULL)"),
+        }
+    }
+
+    pub(crate) fn asked_once_per_statement(&self) -> bool {
+        self.asks == Asks::OncePerStatement && !self.definer_body && self.given.is_none()
+    }
+
+    pub(crate) fn statement_asking(&self) -> Self {
+        Sql { asks: Asks::OncePerStatement, ..*self }
     }
 
     pub(crate) fn borrowed_by_its_rows(&self, vo: &ViaObject) -> Option<&Object> {

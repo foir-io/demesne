@@ -199,10 +199,36 @@ fn a_function_public_may_run_that_any_call_passes_a_claim_binds_an_argument_to_t
     assert!(asked > 200, "{asked} functions asked with a claim");
 }
 
+fn arity_of(from_paren: &str) -> Option<usize> {
+    let (mut depth, mut quoted, mut commas) = (0usize, false, 0usize);
+    for (at, c) in from_paren.char_indices() {
+        match (c, quoted) {
+            ('\'', _) => quoted = !quoted,
+            ('(', false) => depth += 1,
+            (')', false) if depth == 1 => return Some(commas + usize::from(!from_paren[1..at].trim().is_empty())),
+            (')', false) => depth = depth.checked_sub(1)?,
+            (',', false) if depth == 1 => commas += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn calls_with(text: &str, call: &str, arity: usize) -> bool {
+    text.match_indices(call).any(|(at, _)| arity_of(&text[at + call.len() - 1..]) == Some(arity))
+}
+
+fn the_earlier_form_of_a_composition(f: &GenFn, defs: &[GenFn]) -> bool {
+    let with_statement =
+        defs.iter().any(|g| g.name == f.name && g.params.len() == f.params.len() + 1 && g.params.last().is_some_and(|p| p.name == "p_statement"));
+    let passed: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+    with_statement && f.body.contains(&format!("RETURN {}.{}({}, NULL);", f.schema(), f.name, passed.join(", ")))
+}
+
 #[test]
 fn a_function_is_public_only_where_a_policy_calls_it_or_a_spec_line_makes_it_the_adopters_to_call() {
     let all = emitted();
-    let (mut public, mut revoked, mut stray) = (0, 0, BTreeSet::new());
+    let (mut public, mut revoked, mut earlier, mut stray) = (0, 0, 0, BTreeSet::new());
     for e in &all {
         let callable = adopter_callable(e);
         for f in &e.defs {
@@ -212,18 +238,27 @@ fn a_function_is_public_only_where_a_policy_calls_it_or_a_spec_line_makes_it_the
             }
             public += 1;
             let call = format!("{}.{}(", f.schema(), f.name);
-            if !callable.contains(&f.name) && !e.callers.iter().any(|t| t.contains(&call)) {
-                stray.insert(format!("{}({}) [{}]", f.name, f.sig(), e.path));
+            if callable.contains(&f.name) || e.callers.iter().any(|t| calls_with(t, &call, f.params.len())) {
+                continue;
             }
+            if the_earlier_form_of_a_composition(f, &e.defs) {
+                earlier += 1;
+                continue;
+            }
+            stray.insert(format!("{}({}) [{}]", f.name, f.sig(), e.path));
         }
     }
     assert!(
         stray.is_empty(),
-        "{} functions PUBLIC may run that nothing run as the caller calls:\n{}",
+        "{} functions PUBLIC may run that nothing run as the caller calls with as many arguments:\n{}",
         stray.len(),
         stray.into_iter().take(60).collect::<Vec<_>>().join("\n")
     );
     assert!(public > 250 && revoked > 100, "{public} public, {revoked} revoked");
+    assert!(
+        earlier > 0,
+        "the one exception, a composition's form without its statement token, which 9.0.0's callers call and which passes NULL, is in the corpus"
+    );
 }
 
 #[test]
@@ -548,4 +583,23 @@ fn a_role_check_does_not_count_a_grants_holder_as_holding_the_role() {
     let defs = Sql::new(&s).emit_definers().expect("the definers compile");
     let check = defs.iter().find(|d| d.name == "is_tenant_member").expect("the role check");
     assert!(!check.create_sql().contains("_reach("), "a grant gives reach, not the role:\n{}", check.create_sql());
+}
+
+#[test]
+fn every_function_written_in_plpgsql_keeps_a_generic_plan_and_no_sql_function_names_one() {
+    let (mut kept, mut inlined) = (0, 0);
+    for e in emitted() {
+        for f in &e.defs {
+            let text = f.create_sql();
+            let pinned = text.contains("\nSET plan_cache_mode = force_generic_plan\nAS $$\n");
+            if text.contains("\nLANGUAGE plpgsql\n") {
+                kept += 1;
+                assert!(pinned, "{}: a PL/pgSQL function keeps its plans, so each must be generic:\n{text}", e.path);
+            } else {
+                inlined += 1;
+                assert!(!pinned, "{}: a SQL function is planned with its caller and names no plan mode:\n{text}", e.path);
+            }
+        }
+    }
+    assert!(kept > 100 && inlined > 100, "{kept} PL/pgSQL functions, {inlined} SQL ones");
 }

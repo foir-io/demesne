@@ -1,4 +1,5 @@
 use crate::Sql;
+use crate::chains::{statement_call, statement_call_prefix};
 use crate::rls::{Virtual, leaf};
 use demesne_model::SpecExt;
 use demesne_runtime::quote_literal;
@@ -175,8 +176,12 @@ impl Implications<'_> {
     }
 }
 
-fn composition_calls(schema: &str, obj: &Object, rel: &str, close: &str) -> Vec<(String, String)> {
-    let call = |access: &str| format!("{schema}.{}_composition_{rel}({}.{}, {}{close}", obj.name, obj.table, obj.pk(), quote_literal(access));
+fn composition_calls(schema: &str, obj: &Object, rel: &str, whole: bool) -> Vec<(String, String)> {
+    let name = format!("{}_composition_{rel}", obj.name);
+    let call = |access: &str| {
+        let args = format!("{}.{}, {}", obj.table, obj.pk(), quote_literal(access));
+        if whole { statement_call(schema, &name, &args) } else { statement_call_prefix(schema, &name, &args) }
+    };
     [("update", "write"), ("delete", "delete")]
         .into_iter()
         .filter(|(op, _)| obj.perms.iter().find(|p| p.has_layer("rls") && p.maps() == *op).is_some_and(|p| !p.blind))
@@ -185,7 +190,7 @@ fn composition_calls(schema: &str, obj: &Object, rel: &str, close: &str) -> Vec<
 }
 
 fn composition_implications(schema: &str, obj: &Object, rel: &str) -> Vec<(String, String)> {
-    composition_calls(schema, obj, rel, ")")
+    composition_calls(schema, obj, rel, true)
 }
 
 fn borrow_implications(s: &Spec, vo: &ViaObject) -> Vec<(String, String)> {
@@ -220,7 +225,7 @@ fn implications(s: &Spec) -> Implications<'_> {
         match &r.repr {
             Repr::Composition(_) => {
                 pairs.extend(composition_implications(s.definer_schema(), obj, &r.name));
-                followed.extend(composition_calls(s.definer_schema(), obj, &r.name, ""));
+                followed.extend(composition_calls(s.definer_schema(), obj, &r.name, false));
             }
             Repr::Object(vo) => pairs.extend(borrow_implications(s, vo)),
             Repr::Grant(vg) => admitted.extend(grant_admissions(s, obj, r, vg)),
@@ -482,6 +487,11 @@ impl Sql<'_> {
     }
 
     pub(crate) fn write_reach(&self) -> WriteReach {
+        let asked = self.statement_asking();
+        asked.write_reach_as_asked()
+    }
+
+    fn write_reach_as_asked(&self) -> WriteReach {
         let mut out = WriteReach { errors: self.blind_misuse(), warnings: Vec::new() };
         let Ok(virt) = self.virtual_levels() else { return out };
         let imp = implications(self.s);

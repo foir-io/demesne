@@ -208,10 +208,11 @@ impl GenFn {
             body = self.arms_body();
         }
         let strict = if self.strict { "STRICT\n" } else { "" };
+        let plans = if lang == "plpgsql" { "SET plan_cache_mode = force_generic_plan\n" } else { "" };
         let mut sql = self.before_sql();
         write!(
             sql,
-            "CREATE OR REPLACE FUNCTION {}.{}({})\nRETURNS {}\nLANGUAGE {}\nSTABLE\n{}SECURITY {}\nSET search_path = {}, pg_temp\nAS $$\n{}\n$$;",
+            "CREATE OR REPLACE FUNCTION {}.{}({})\nRETURNS {}\nLANGUAGE {}\nSTABLE\n{}SECURITY {}\nSET search_path = {}, pg_temp\n{}AS $$\n{}\n$$;",
             self.schema(),
             self.name,
             self.sig(),
@@ -223,6 +224,7 @@ impl GenFn {
                 Security::Invoker => "INVOKER",
             },
             self.table_schema(),
+            plans,
             body
         )
         .expect("fmt::Write for String never fails");
@@ -282,10 +284,31 @@ fn binds_arg(conj: &[String], arg: &str) -> bool {
     conj.iter().any(|c| c.ends_with(&suffix))
 }
 
+pub(crate) fn arity_of(from_paren: &str) -> Option<usize> {
+    let (mut depth, mut quoted, mut commas) = (0usize, false, 0usize);
+    for (at, c) in from_paren.char_indices() {
+        match (c, quoted) {
+            ('\'', _) => quoted = !quoted,
+            ('(', false) => depth += 1,
+            (')', false) if depth == 1 => return Some(commas + usize::from(!from_paren[1..at].trim().is_empty())),
+            (')', false) => depth = depth.checked_sub(1)?,
+            (',', false) if depth == 1 => commas += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(crate) fn calls_with(text: &str, call: &str, arity: usize) -> bool {
+    text.match_indices(call).any(|(at, _)| arity_of(&text[at + call.len() - 1..]) == Some(arity))
+}
+
 pub(crate) fn order_by_calls(fns: Vec<GenFn>) -> Vec<GenFn> {
     let texts: Vec<String> = fns.iter().map(GenFn::create_sql).collect();
     let call_of: Vec<String> = fns.iter().map(|f| format!("{}.{}(", f.schema(), f.name)).collect();
-    let deps: Vec<Vec<usize>> = texts.iter().enumerate().map(|(i, t)| (0..fns.len()).filter(|&j| j != i && t.contains(&call_of[j])).collect()).collect();
+    let overloaded = |j: usize| call_of.iter().enumerate().any(|(k, c)| k != j && *c == call_of[j]);
+    let calls = |t: &str, j: usize| t.contains(&call_of[j]) && (!overloaded(j) || calls_with(t, &call_of[j], fns[j].params.len()));
+    let deps: Vec<Vec<usize>> = texts.iter().enumerate().map(|(i, t)| (0..fns.len()).filter(|&j| j != i && calls(t, j)).collect()).collect();
     let mut placed = vec![false; fns.len()];
     let mut order = Vec::with_capacity(fns.len());
     while order.len() < fns.len() {

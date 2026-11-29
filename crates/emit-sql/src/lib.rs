@@ -16,13 +16,14 @@ mod manifest;
 mod remembered;
 mod rls;
 mod supabase;
+mod undecided;
 mod write_reach;
 
 pub use asynch::AsyncIndex;
 pub use changelog::{CHANGELOG_CHANNEL, ChangelogTrigger, ObjectChangelogTrigger};
 pub use closure::{ClosureTrigger, DeclaredMaintenance, GroupTrigger, MaterializedFlat};
 pub use error::{Error, ManifestError};
-pub use files::{file_migration, file_sql, validate_files, validate_files_warnings};
+pub use files::{file_migration, file_sql, validate_files, validate_files_warnings, validate_files_warnings_carrying};
 pub use genfn::{Before, Bound, DefinerArm, Execute, GenFn, Language, POLICY_ROLE, Param, ParamKind, Security, definers_sql, render};
 pub use manifest::{ExecuteLists, Head, Manifest, Object, granted_to_public, object_key, objects, revoked_from_public};
 pub use rls::{Policy, RlsResult, scan_definers};
@@ -32,7 +33,7 @@ use demesne_model::analysis::relation_is_async;
 use demesne_model::{SpecExt, Structure, validate_structure};
 use demesne_syntax::{Finding, Spec};
 use error::refuse_any;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy)]
@@ -46,6 +47,13 @@ pub struct Sql<'a> {
     binds: Binds,
     reads: Reads,
     borrow: Borrow,
+    asks: Asks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    PerCall,
+    OncePerStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +90,7 @@ impl<'a> Sql<'a> {
             binds: Binds::Parameters,
             reads: Reads::PerStatement,
             borrow: Borrow::ByDefiner,
+            asks: Asks::PerCall,
         }
     }
 
@@ -115,10 +124,26 @@ pub fn validate(s: &Spec) -> Result<(), Error> {
     refuse_any(errs)
 }
 
-/// Returns the warnings a valid spec still earns: a `blind` write term that the select permission cannot reach.
+/// Returns the warnings a valid spec still earns, with no claim known to be carried by every request.
+///
+/// It is [`validate_warnings_carrying`] with an empty set.
 #[must_use]
 pub fn validate_warnings(s: &Spec) -> Vec<Finding> {
-    Sql::new(s).write_reach().warnings
+    validate_warnings_carrying(s, &BTreeSet::new())
+}
+
+/// Returns the warnings a valid spec still earns when every request carries the claims `carried` names.
+///
+/// A `blind` write term that the select permission cannot reach. A transient relation or `@claim` test that a request
+/// carrying no such claim leaves undecided: where an undecided term counts as holding, which refuses the request, and
+/// under a `not` that widens the rule, which reads it as false and admits the request. A term whose claim is in
+/// `carried` is never undecided, so neither is named for it.
+#[must_use]
+pub fn validate_warnings_carrying(s: &Spec, carried: &BTreeSet<String>) -> Vec<Finding> {
+    let sql = Sql::new(s);
+    let mut out = sql.write_reach().warnings;
+    out.extend(sql.undecided(carried));
+    out
 }
 
 fn validate_definer_closure(s: &Spec) -> Vec<String> {

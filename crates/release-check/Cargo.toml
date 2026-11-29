@@ -20,6 +20,8 @@ demesne-emit-sql-v1-1.workspace = true
 demesne-syntax-v1-1.workspace = true
 demesne-emit-sql-v4.workspace = true
 demesne-syntax-v4.workspace = true
+demesne-emit-sql-v9.workspace = true
+demesne-syntax-v9.workspace = true
 
 [lints]
 workspace = true

@@ -255,7 +255,7 @@ exit: 0
     },
     {
       "object": "function auth.docs_admits(text, jsonb)",
-      "digest": "05400048ed6f0a81cc61148f168693cc307675a13ab6fac34bf695e06a434676"
+      "digest": "8e037482dd4a5fde7ec14f3cafdff3a905282c5e5d6d843716d3e223378aac5c"
     },
     {
       "object": "function auth.note_can_edit(text)",
@@ -267,7 +267,7 @@ exit: 0
     },
     {
       "object": "function auth.notes_admits(text, jsonb)",
-      "digest": "b14f1fa0a560ab0c18b6be956f36ed8b354b6a2a82771bdf71c245220759a2b0"
+      "digest": "b5c0b0cd34adbac192074d25b79863a050348ef0892c80360b3aaf39c7db72f3"
     },
     {
       "object": "function auth.support_grants_reach_set(text)",

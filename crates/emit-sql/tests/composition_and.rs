@@ -14,7 +14,11 @@ fn spec_of(view: &str) -> demesne_syntax::Spec {
 fn cascade(view: &str) -> String {
     let lower = |s: &demesne_syntax::Spec| {
         let defs = Sql::new(s).emit_definers().expect("the definers compile");
-        defs.into_iter().find(|d| d.name == "doc_composition_parent").map(|d| d.arms[0].body.clone())
+        defs.into_iter().find(|d| d.name == "doc_composition_parent").map(|d| {
+            let (open, close) = ("      ELSE\n        demesne_ok := ", ";\n        IF demesne_on THEN");
+            let at = d.body.find(open).expect("the ancestor is judged without a statement too") + open.len();
+            d.body[at..at + d.body[at..].find(close).expect("the judgment ends")].to_string()
+        })
     };
     let s = spec_of(view);
     let (s, arm) = if let Some(arm) = lower(&s) {
@@ -25,7 +29,7 @@ fn cascade(view: &str) -> String {
         (widened, arm)
     };
     let sql = Sql::new(&s);
-    let contained = format!("docs.id = e.parent_id AND ((estate_id = {} AND (", sql.claim("estate_id"));
+    let contained = format!("docs.id = demesne_route.demesne_ancestor AND ((estate_id = {} AND (", sql.claim("estate_id"));
     let at = arm.find(&contained).unwrap_or_else(|| panic!("the parent's own predicate: {arm}")) + contained.len();
     arm[at..].replace(&sql.claim("sub"), "SUB").replace(&sql.claim("kind"), "KIND").trim_end_matches(')').to_string()
 }
