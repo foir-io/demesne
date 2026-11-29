@@ -1540,23 +1540,24 @@ stored row and answers what the policy does.
 **What a chain costs.** A row its own rule admits is judged inside the policy's
 statement. A row reached through a chain, or through any composition, is judged
 behind a function, because the caller cannot read the closure. That function
-judges each ancestor once a statement. The policy passes it a token,
-`(SELECT gen_random_uuid()::text)`, which Postgres computes once for the
-statement, and the function keeps each ancestor's answer under that token while
-the statement runs. A thousand rows that share one ancestor pay for one
-judgment of its rule. A route's path is judged only when its ancestor admits,
-and its answer is kept the same way, under the path's key: a path reads nothing
-of the row but its key, so rows that share a path share one judgment of its
-hops. Nothing is kept from one statement to the next, so a change at any hop
-counts in the next statement of the same transaction. On a development machine,
-with 3000 rows over three ancestors, a list read went from 58 to 27 µs a row and
-an update from 505 to 173; over three ancestors and three paths that each ask a
-hop, from 61 to 11 and from 526 to 85. With every row its own ancestor, the cost
-is what it was: 33 and 534 µs a row before, 33 and 494 after. A call only notes
-a token the first time it sees it and sets the memo up on its second, so a
-statement that asks about one row pays little for it: a point read went from
-about 158 µs to 168, where setting the memo up on the first call had cost 192.
-Measure on your own data before you put a chain on a list read.
+judges each ancestor once a statement. The policy passes it a token, `(SELECT
+gen_random_uuid()::text)`, which Postgres computes once for the statement, and
+the function keeps each ancestor's answer under that token while the statement
+runs. A thousand rows that share one ancestor pay for one judgment of its rule.
+A route's path is judged only when its ancestor admits, and its answer is kept
+the same way, under the path's key: a path reads nothing of the row but its key,
+so rows that share a path share one judgment of its hops. Nothing is kept from
+one statement to the next, so a change at any hop counts in the next statement
+of the same transaction. On a development machine, with 3000 rows over three
+ancestors, a list read went from 56 to 26 µs a row and an update from 493 to
+170; over three ancestors and three paths that each ask a hop, from 60 to 11 and
+from 513 to 82. With every row its own ancestor, the cost is what it was: 32 and
+522 µs a row before, 32 and 480 after. A point read through a composition costs
+about 10 µs more, 6 to 9 percent: 157 to 159 µs a statement before, 167 to 171
+after. That is the cost of the per-statement token: the policy's sub-select, the
+uuid it computes, and the note a call makes the first time it sees a token,
+since the memo is set up only on a token's second call. Measure on your own data
+before you put a chain on a list read.
 
 Every function demesne writes in PL/pgSQL, a chain's helpers among them, is
 written so to keep its plans, and each is declared with
