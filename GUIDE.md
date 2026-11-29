@@ -256,8 +256,11 @@ Permission expressions are a boolean algebra over the grant terms: union (`a + b
 / `a or b`), intersection (`a and b`), exclusion/negation (`a and not b`), and
 parentheses, with precedence union < intersection < `not`. So `viewer and member`,
 `viewer and not banned`, and `(owner + shared) and not banned` all compile to RLS.
-Negation is fail-closed: an exclusion whose condition can't be determined (a NULL
-claim) denies. A union-only expression is unchanged.
+A bare `not` reads a condition it can't determine (a NULL claim) as false, so
+the negation holds. An exclusion written as `none`, or a `some` or `every` under
+a `not`, denies instead; "What an absent claim leaves undecided" below says
+which, and `validate` names the terms that do. A union-only expression is
+unchanged.
 
 A grant term names the class of grant it admits: `grantee:read` admits a grant
 whose access is `read`, and no other. A grant relation can say that one class
@@ -869,6 +872,50 @@ It is listed as a transient subject is: a conditional row keyed on the claim
 and valued from the row's column, which reads "a request whose claim lists this
 value". A set names one subject, so a relation cannot put it beside another,
 transient or standing.
+
+#### What an absent claim leaves undecided
+
+A relation to a transient subject compiles to `<column> = <claim>`, and
+`@claim("<key>", "<value>")` to `<claim> = '<value>'`. For a request that
+carries no such claim, either one is NULL: undecided, neither true nor false.
+Where the term widens a rule, an undecided answer refuses, as a false one
+would. Where it narrows, what happens depends on what holds the term:
+
+- **A bare `not` reads it as false.** `not acting_for` compiles to
+  `(…) IS NOT TRUE`, so a request with no `acting_for` claim passes it.
+- **A `none`, a `some` or `every` under a `not`, and a composition's upper
+  bound count it as holding,** so the request is refused. An exception
+  `none s in … (@slot(kind, "delegate") and acting_for)` bars every request
+  that carries no `acting_for` claim. So does an exception by a composition
+  whose rule holds `acting_for` anywhere, since a composition that narrows is
+  asked by its upper bound, which counts what cannot be decided as reached
+  (see "Chains whose hops depend on the caller").
+
+`validate` warns of each such term. It gives the line, the claim, and, when
+the term is inside a composition's rule, the composition that asks for it:
+
+```text
+warning: docs.demesne: line 12: permission doc.view: borrowed is asked by its upper bound, and in the rule it follows, acting_for is undecided for a request that carries no "acting_for" claim (line 12): such a request counts as reaching every row it names, so it refuses the request
+```
+
+The warning changes nothing that is emitted. To decide the term, give every
+request the claim, with a value no row holds when the request acts for nobody,
+or restate the rule so the term no longer narrows.
+
+What the warning cannot know:
+
+- **Which claims every request carries.** It names only a transient subject's
+  claim, which the session sets only for the requests it decides on, and an
+  `@claim` test. A standing subject's claim (`sub`, say), the facts a `via
+  conditions` relation compares (where an undecided answer is meant to bar;
+  see `nonempty`), and a row's NULL column leave a term undecided in the same
+  way, and are not named.
+- **Whether another term decides the rule first.** `@row(locked, "yes") and
+  acting_for` is false for every unlocked row, whatever the claim. The warning
+  names a term wherever it could leave the rule undecided.
+- **What lies past the one rule an upper bound follows.** For a composition,
+  it reads the rule the composition's upper bound inlines, and not that
+  rule's own compositions.
 
 ### `wildcard` — a NULL scope column on the *row* side
 

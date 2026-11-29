@@ -11,6 +11,19 @@ when the function is created ("RETURN cannot have a parameter in function
 returning set"). `chains_pg` installs a chain that reads a closure both ways
 and calls its two helpers.
 
+`validate` warns of a transient relation or an `@claim` test that a request
+carrying no such claim leaves undecided where an undecided term counts as
+holding, and so refuses the request: inside a `none`, inside a `some` or
+`every` under a `not`, or in the rule a composition's upper bound follows. An
+exception by a composition whose rule holds such a term bars every request
+that carries no such claim. The warning names the term, its claim and the
+composition it is asked through, and changes nothing that is emitted.
+`undecided_pg` checks over a grid of rules that a term is named exactly where
+a request without its claim is answered otherwise than one whose claim matches
+nothing. The GUIDE's "What an absent claim leaves undecided" says what it
+cannot know. It also corrects the GUIDE's account of negation: a bare `not`
+reads a NULL claim as false, as it always has; a `none` bars on it.
+
 ## v9.0.0
 
 A `some` whose brackets read nothing of the bound element (no `@element`, no

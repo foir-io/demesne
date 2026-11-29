@@ -16,6 +16,7 @@ mod manifest;
 mod remembered;
 mod rls;
 mod supabase;
+mod undecided;
 mod write_reach;
 
 pub use asynch::AsyncIndex;
@@ -115,10 +116,16 @@ pub fn validate(s: &Spec) -> Result<(), Error> {
     refuse_any(errs)
 }
 
-/// Returns the warnings a valid spec still earns: a `blind` write term that the select permission cannot reach.
+/// Returns the warnings a valid spec still earns.
+///
+/// A `blind` write term that the select permission cannot reach, and a transient relation or `@claim` test that a
+/// request carrying no such claim leaves undecided where an undecided term counts as holding and so refuses it.
 #[must_use]
 pub fn validate_warnings(s: &Spec) -> Vec<Finding> {
-    Sql::new(s).write_reach().warnings
+    let sql = Sql::new(s);
+    let mut out = sql.write_reach().warnings;
+    out.extend(sql.undecided());
+    out
 }
 
 fn validate_definer_closure(s: &Spec) -> Vec<String> {
