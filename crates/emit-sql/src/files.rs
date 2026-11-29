@@ -1,8 +1,8 @@
 use crate::error::Error;
 use crate::manifest::{Manifest, Object, units};
-use crate::{Sql, validate, validate_warnings};
+use crate::{Sql, validate, validate_warnings_carrying};
 use demesne_syntax::{Finding, SpecFiles};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Validates a spec written in several files, one prefix at a time: each file with the files before it.
 ///
@@ -25,9 +25,17 @@ pub fn validate_files(files: &SpecFiles) -> Result<(), Error> {
 /// Returns the warnings each prefix of a valid spec in several files earns, each once and placed in its file.
 #[must_use]
 pub fn validate_files_warnings(files: &SpecFiles) -> Vec<Finding> {
+    validate_files_warnings_carrying(files, &BTreeSet::new())
+}
+
+/// Returns each prefix's warnings when every request carries the claims `carried` names.
+///
+/// Each warning comes once, placed in its file, as [`crate::validate_warnings_carrying`] finds it.
+#[must_use]
+pub fn validate_files_warnings_carrying(files: &SpecFiles, carried: &BTreeSet<String>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     for k in 0..files.len() {
-        for w in validate_warnings(files.prefix(k)) {
+        for w in validate_warnings_carrying(files.prefix(k), carried) {
             let w = files.place_in(k, &w);
             if !out.contains(&w) {
                 out.push(w);

@@ -1,4 +1,5 @@
-use demesne_emit_sql::{validate, validate_warnings};
+use demesne_emit_sql::{validate, validate_warnings, validate_warnings_carrying};
+use std::collections::BTreeSet;
 
 const HEAD: &str = "topology { level estate }
 subject member { anchor estate; reach self; identifies sub; roles none }
@@ -18,10 +19,19 @@ fn spec(composition: &str, view: &str) -> String {
 
 const PATH: &str = " slot field from param path trail along (every h in trail_hops(trail) ((@slot(kind, \"claim\") and @slot(rule held rules_held)) + (@slot(kind, \"live\") and @holds_at(note_id, rule slot field for select))))";
 
-fn warned_in(src: &str) -> Vec<String> {
+fn parsed(src: &str) -> demesne_syntax::Spec {
     let s = demesne_syntax::parse(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
     validate(&s).unwrap_or_else(|e| panic!("{e}\n{src}"));
-    validate_warnings(&s).iter().map(ToString::to_string).collect()
+    s
+}
+
+fn warned_in(src: &str) -> Vec<String> {
+    validate_warnings(&parsed(src)).iter().map(ToString::to_string).collect()
+}
+
+fn warned_carrying(src: &str, carried: &[&str]) -> Vec<String> {
+    let carried: BTreeSet<String> = carried.iter().map(ToString::to_string).collect();
+    validate_warnings_carrying(&parsed(src), &carried).iter().map(ToString::to_string).collect()
 }
 
 fn view_line(src: &str) -> usize {
@@ -56,8 +66,33 @@ fn an_except_names_each_transient_relation_and_claim_test_it_leaves_undecided() 
 }
 
 #[test]
-fn a_bare_not_decides_what_it_negates_and_a_negated_some_does_not() {
-    assert_eq!(warned("owner and not stood and not @claim(\"tier\", \"gold\")"), [] as [&str; 0], "a bare not reads an undecided term as false");
+fn a_bare_not_that_widens_admits_what_it_cannot_decide() {
+    let src = spec("", "owner and not stood and not @claim(\"tier\", \"gold\")");
+    let line = view_line(&src);
+    assert_eq!(
+        warned_in(&src),
+        [
+            format!(
+                "line {line}: permission note.view: stood is undecided for a request that carries no \"stand_in_for\" claim, and the `not` over it reads an undecided term as false, so it admits such a request as if the term were false"
+            ),
+            format!(
+                "line {line}: permission note.view: @claim(\"tier\", \"gold\") is undecided for a request that carries no \"tier\" claim, and the `not` over it reads an undecided term as false, so it admits such a request as if the term were false"
+            ),
+        ]
+    );
+    let admitted = warned("some r in rules_live (owner and not stood)");
+    assert!(admitted.len() == 1 && admitted[0].contains("so it admits such a request"), "a bare not inside a some widens as the some does: {admitted:?}");
+    assert_eq!(
+        warned(&owned("@slot(kind, \"stand\") and owner and not stood")),
+        [] as [&str; 0],
+        "inside a none a bare not that passes bars, which is no admission"
+    );
+    assert_eq!(warned("owner and not (owner and not stood)"), [] as [&str; 0], "a bare not under another not narrows");
+    assert_eq!(warned("owner and not curated"), [] as [&str; 0], "a transient set is decided without its claim");
+}
+
+#[test]
+fn a_negated_some_refuses_what_it_cannot_decide_and_two_negations_cancel() {
     assert_eq!(warned("stood + owner + @claim(\"tier\", \"gold\")"), [] as [&str; 0], "where it widens, an undecided term refuses as false does");
     let negated_some = warned("owner and not some r in rules_live (stood)");
     assert_eq!(negated_some.len(), 1, "{negated_some:?}");
@@ -88,6 +123,21 @@ fn a_composition_asked_by_its_upper_bound_names_what_its_rule_leaves_undecided()
         let widened = format!("stood + some r in rules_live ({REQUIRE} ((@slot(kind, \"owner\") and owner) + (@slot(kind, \"lend\") and lent)))");
         assert_eq!(warned_in(&spec(composition, &widened)), [] as [&str; 0], "{kind} that widens is asked by its lower bound");
     }
+}
+
+#[test]
+fn a_claim_every_request_carries_is_never_undecided() {
+    let except = spec("", &owned("(@slot(kind, \"stand\") and stood) + (@slot(kind, \"tier\") and @claim(\"tier\", \"gold\"))"));
+    let not = spec("", "owner and not stood and not @claim(\"tier\", \"gold\")");
+    let lent = spec(PATH, &format!("stood + {}", owned("@slot(kind, \"lend\") and lent")));
+    for src in [&except, &not, &lent] {
+        assert_eq!(warned_carrying(src, &["stand_in_for", "tier"]), [] as [&str; 0], "{src}");
+        let tier_only = warned_carrying(src, &["stand_in_for"]);
+        assert!(tier_only.iter().all(|w| w.contains("no \"tier\" claim")), "only the claim left out is named: {tier_only:?}");
+        assert_eq!(warned_carrying(src, &[]), warned_in(src), "an empty set is validate_warnings");
+    }
+    assert_eq!(warned_carrying(&not, &["stand_in_for"]).len(), 1);
+    assert_eq!(warned_carrying(&lent, &["stand_in_for"]), [] as [&str; 0], "the chain's rule reads no tier");
 }
 
 #[test]

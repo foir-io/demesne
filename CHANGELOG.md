@@ -12,17 +12,24 @@ returning set"). `chains_pg` installs a chain that reads a closure both ways
 and calls its two helpers.
 
 `validate` warns of a transient relation or an `@claim` test that a request
-carrying no such claim leaves undecided where an undecided term counts as
-holding, and so refuses the request: inside a `none`, inside a `some` or
-`every` under a `not`, or in the rule a composition's upper bound follows. An
-exception by a composition whose rule holds such a term bars every request
-that carries no such claim. The warning names the term, its claim and the
-composition it is asked through, and changes nothing that is emitted.
-`undecided_pg` checks over a grid of rules that a term is named exactly where
-a request without its claim is answered otherwise than one whose claim matches
-nothing. The GUIDE's "What an absent claim leaves undecided" says what it
-cannot know. It also corrects the GUIDE's account of negation: a bare `not`
-reads a NULL claim as false, as it always has; a `none` bars on it.
+carrying no such claim leaves undecided, in both directions. It refuses the
+request where an undecided term counts as holding: inside a `none`, inside a
+`some` or `every` under a `not`, or in the rule a composition's upper bound
+follows, so an exception by a composition whose rule holds such a term bars
+every request without the claim. It admits the request where a bare `not`,
+which reads an undecided term as false, widens the rule, which fails open. The
+warning names the term, its claim and the composition it is asked through, and
+changes nothing that is emitted. A claim every request carries is never
+missing: `--carries <key>,…` on every command that reads a spec, and
+`validate_warnings_carrying` and `validate_files_warnings_carrying`, take the
+set, and neither direction is named for one of its claims. `undecided_pg`
+checks over a grid of rules that a term is named as refusing exactly where a
+request without its claim is answered otherwise than one whose claim matches
+nothing, and as admitting exactly where the two are answered alike and a
+matching claim would refuse. The GUIDE's "What an absent claim leaves
+undecided" says what it cannot know. It also corrects the GUIDE's account of
+negation: a bare `not` reads a NULL claim as false, as it always has; a `none`
+bars on it.
 
 ## v9.0.0
 

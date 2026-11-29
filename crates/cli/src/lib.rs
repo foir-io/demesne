@@ -5,6 +5,7 @@ use demesne_emit_sql::{Manifest, Sql, definers_sql};
 use demesne_gocompat::quote;
 use demesne_model::{SpecExt, pdp::emit_pdp};
 use demesne_syntax::{Spec, SpecFiles};
+use std::collections::BTreeSet;
 use std::io;
 
 pub const USAGE: &str = "demesne — RLS-compiled ReBAC authorization, point it at your database.
@@ -43,6 +44,8 @@ USAGE:
 
 <spec.demesne>... is a spec in one file, or in several, given in order: each file may refer to what the
 files before it declare, and may `replace` a declaration of theirs.
+--carries <key>[,<key>...], on any command that reads a spec, names claims every request carries, so no
+warning takes one of them as missing. It may be given more than once.
 <dsn> may be omitted to use $DATABASE_URL. A Postgres connection string, e.g.
   postgres://user:pass@host:5432/db
 ";
@@ -61,17 +64,27 @@ impl Out {
     }
 
     pub fn warn_spec(&mut self, path: &str, s: &Spec) {
-        for w in demesne_emit_sql::validate_warnings(s) {
+        self.warn_spec_carrying(path, s, &BTreeSet::new());
+    }
+
+    /// Prints the warnings a spec earns when every request carries the claims `carried` names.
+    pub fn warn_spec_carrying(&mut self, path: &str, s: &Spec, carried: &BTreeSet<String>) {
+        for w in demesne_emit_sql::validate_warnings_carrying(s, carried) {
             self.err.extend_from_slice(format!("warning: {path}: {w}\n").as_bytes());
         }
     }
 
     /// Prints the warnings a loaded spec earns, each naming its file.
     pub fn warn_loaded(&mut self, paths: &[String], loaded: &Loaded) {
+        self.warn_loaded_carrying(paths, loaded, &BTreeSet::new());
+    }
+
+    /// Prints the warnings a loaded spec earns when every request carries the claims `carried` names, each naming its file.
+    pub fn warn_loaded_carrying(&mut self, paths: &[String], loaded: &Loaded, carried: &BTreeSet<String>) {
         match loaded {
-            Loaded::One(s) => self.warn_spec(&paths[0], s),
+            Loaded::One(s) => self.warn_spec_carrying(&paths[0], s, carried),
             Loaded::Many(files) => {
-                for w in demesne_emit_sql::validate_files_warnings(files) {
+                for w in demesne_emit_sql::validate_files_warnings_carrying(files, carried) {
                     self.err.extend_from_slice(format!("warning: {w}\n").as_bytes());
                 }
             }
@@ -223,10 +236,11 @@ pub fn need(args: &[String], n: usize, what: &str) -> R {
 }
 
 fn cmd_validate(out: &mut Out, files: &dyn Files, args: &[String]) -> R {
-    need(args, 1, "<spec.demesne>")?;
-    let (paths, _) = spec_args(args);
+    let (carried, args) = strip_carries(args)?;
+    need(&args, 1, "<spec.demesne>")?;
+    let (paths, _) = spec_args(&args);
     let loaded = load_specs(files, &paths)?;
-    out.warn_loaded(&paths, &loaded);
+    out.warn_loaded_carrying(&paths, &loaded, &carried);
     let s = loaded.spec();
     let rls = Sql::new(s).emit_rls().map_err(|e| e.to_string())?;
     out.print(&format!(
@@ -261,6 +275,23 @@ pub fn strip_flag(args: &[String], name: &str, def: &str) -> (String, Vec<String
         i += 1;
     }
     (val, out)
+}
+
+/// Removes every `--carries <key>[,<key>...]` from `args`, and returns the claim keys it names with what is left.
+///
+/// # Errors
+///
+/// A `--carries` names an empty key.
+pub fn strip_carries(args: &[String]) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let (values, rest) = strip_repeated_flag(args, "carries");
+    let mut carried = BTreeSet::new();
+    for key in values.iter().flat_map(|v| v.split(',')).map(str::trim) {
+        if key.is_empty() {
+            return Err(format!("--carries names an empty claim key in {}", quote(&values.join(" "))));
+        }
+        carried.insert(key.to_string());
+    }
+    Ok((carried, rest))
 }
 
 /// Removes every `--<name> <value>` and `--<name>=<value>` from `args`, and returns the values in order with what is left.
@@ -307,10 +338,11 @@ fn cmd_emit(out: &mut Out, files: &dyn Files, args: &[String]) -> R {
     let (target, args) = strip_flag(&args, "target", "");
     let (profile, args) = strip_flag(&args, "profile", "");
     let (file, args) = strip_flag(&args, "file", "");
+    let (carried, args) = strip_carries(&args)?;
     need(&args, 1, "<spec.demesne>")?;
     let (paths, rest) = spec_args(&args);
     let loaded = load_specs(files, &paths)?;
-    out.warn_loaded(&paths, &loaded);
+    out.warn_loaded_carrying(&paths, &loaded, &carried);
     let kind = rest.first().map_or("all", String::as_str);
     if !file.is_empty() {
         if !target.is_empty() || !profile.is_empty() {

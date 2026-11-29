@@ -11,6 +11,11 @@ struct Variant {
     path: bool,
     view: String,
     slots: &'static [(&'static str, &'static str, &'static str)],
+    set: bool,
+}
+
+fn plain(name: &'static str, view: impl Into<String>, slots: &'static [(&'static str, &'static str, &'static str)]) -> Variant {
+    Variant { name, path: false, view: view.into(), slots, set: false }
 }
 
 fn owned(body: &str) -> String {
@@ -21,47 +26,37 @@ fn variants() -> Vec<Variant> {
     let barred = format!("stood + {}", owned("@slot(kind, \"lend\") and lent"));
     let widened = format!("stood + some r in rules_live ({REQUIRE} ((@slot(kind, \"owner\") and owner) + (@slot(kind, \"lend\") and lent)))");
     let mut out = vec![
+        plain("an except on a transient relation", owned("@slot(kind, \"stand\") and stood"), &[("require", "owner", ""), ("except", "stand", "")]),
+        plain("an except on a claim test", owned("@slot(kind, \"tier\") and @claim(\"tier\", \"gold\")"), &[("require", "owner", ""), ("except", "tier", "")]),
         Variant {
-            name: "an except on a transient relation",
-            path: false,
-            view: owned("@slot(kind, \"stand\") and stood"),
-            slots: &[("require", "owner", ""), ("except", "stand", "")],
+            set: true,
+            ..plain("an except on a transient set", owned("@slot(kind, \"shelf\") and curated"), &[("require", "owner", ""), ("except", "shelf", "")])
         },
-        Variant {
-            name: "an except on a claim test",
-            path: false,
-            view: owned("@slot(kind, \"tier\") and @claim(\"tier\", \"gold\")"),
-            slots: &[("require", "owner", ""), ("except", "tier", "")],
-        },
-        Variant {
-            name: "an except on a transient set",
-            path: false,
-            view: owned("@slot(kind, \"shelf\") and curated"),
-            slots: &[("require", "owner", ""), ("except", "shelf", "")],
-        },
-        Variant { name: "a bare not", path: false, view: "owner and not stood and not @claim(\"tier\", \"gold\")".into(), slots: &[] },
-        Variant { name: "a negated some", path: false, view: "owner and not some r in rules_live (stood)".into(), slots: &[] },
-        Variant { name: "two negations", path: false, view: "owner and not (owner and not some r in rules_live (stood))".into(), slots: &[] },
-        Variant {
-            name: "a none under a negated some",
-            path: false,
-            view: format!("owner and not some r in rules_live ({EXCEPT} (@slot(kind, \"stand\") and stood))"),
-            slots: &[("except", "stand", "")],
-        },
-        Variant {
-            name: "an every under a negated some",
-            path: false,
-            view: format!("owner and not some r in rules_live ({REQUIRE} (@slot(kind, \"stand\") and stood))"),
-            slots: &[("require", "stand", "")],
-        },
+        plain("a bare not", "owner and not stood and not @claim(\"tier\", \"gold\")", &[]),
+        plain("a bare not inside a some", "some r in rules_live (owner and not stood)", &[]),
+        plain("a bare not inside a none", owned("@slot(kind, \"stand\") and owner and not stood"), &[("require", "owner", ""), ("except", "stand", "")]),
+        plain("a bare not under another not", "owner and not (owner and not stood)", &[]),
+        Variant { set: true, ..plain("a bare not on a transient set", "owner and not curated", &[]) },
+        plain("a negated some", "owner and not some r in rules_live (stood)", &[]),
+        plain("two negations", "owner and not (owner and not some r in rules_live (stood))", &[]),
+        plain(
+            "a none under a negated some",
+            format!("owner and not some r in rules_live ({EXCEPT} (@slot(kind, \"stand\") and stood))"),
+            &[("except", "stand", "")],
+        ),
+        plain(
+            "an every under a negated some",
+            format!("owner and not some r in rules_live ({REQUIRE} (@slot(kind, \"stand\") and stood))"),
+            &[("require", "stand", "")],
+        ),
     ];
     for path in [false, true] {
         let slots: &'static [(&str, &str, &str)] =
             if path { &[("require", "owner", ""), ("except", "lend", "f1")] } else { &[("require", "owner", ""), ("except", "lend", "")] };
-        out.push(Variant { name: if path { "a chain that narrows" } else { "a composition that narrows" }, path, view: barred.clone(), slots });
+        out.push(Variant { name: if path { "a chain that narrows" } else { "a composition that narrows" }, path, view: barred.clone(), slots, set: false });
         let slots: &'static [(&str, &str, &str)] =
             if path { &[("require", "owner", ""), ("require", "lend", "f1")] } else { &[("require", "owner", ""), ("require", "lend", "")] };
-        out.push(Variant { name: if path { "a chain that widens" } else { "a composition that widens" }, path, view: widened.clone(), slots });
+        out.push(Variant { name: if path { "a chain that widens" } else { "a composition that widens" }, path, view: widened.clone(), slots, set: false });
     }
     out
 }
@@ -121,28 +116,35 @@ fn read(db: &mut Client, rows: &str, claims: &str) -> BTreeSet<String> {
 
 #[test]
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
-fn a_term_is_named_exactly_where_a_request_without_its_claim_is_answered_otherwise_than_one_whose_claim_matches_nothing() {
+fn a_term_is_named_exactly_where_a_missing_claim_changes_the_answer_and_in_the_direction_it_does() {
     let mut db = connect();
-    let (mut named, mut silent) = (0, 0);
+    let (mut neither, mut refusing, mut admitting) = (0, 0, 0);
     for (tag, v) in variants().iter().enumerate() {
         let (warned, rows, auth) = install(&mut db, tag, v);
+        let (refuses, admits) = (warned.iter().any(|w| w.contains("so it refuses")), warned.iter().any(|w| w.contains("so it admits")));
         let base = "\"sub\":\"ann\",\"estate_id\":\"e1\",\"rules_held\":[\"read.x\"]";
         let without = read(&mut db, &rows, &format!("{{{base}}}"));
         let matching_nothing = read(&mut db, &rows, &format!("{{{base},\"stand_in_for\":\"\",\"tier\":\"\",\"curates\":[]}}"));
-        assert_eq!(
-            !warned.is_empty(),
-            without != matching_nothing,
-            "{}: warned {warned:?}; without the claims {without:?}, with claims that match nothing {matching_nothing:?}",
-            v.name
-        );
-        if warned.is_empty() {
-            silent += 1;
-        } else {
-            named += 1;
-            assert!(without.is_subset(&matching_nothing), "{}: an undecided term only ever refuses: {without:?} against {matching_nothing:?}", v.name);
+        let matching = read(&mut db, &rows, &format!("{{{base},\"stand_in_for\":\"ann\",\"tier\":\"gold\",\"curates\":[\"a\"]}}"));
+        let seen = format!("{}: warned {warned:?}; without the claims {without:?}, matching nothing {matching_nothing:?}, matching {matching:?}", v.name);
+        assert_eq!(refuses, without != matching_nothing, "named as refusing exactly where a missing claim refuses what one matching nothing admits: {seen}");
+        if refuses {
+            assert!(without.is_subset(&matching_nothing), "an undecided term that counts as holding only ever refuses: {seen}");
         }
+        let opened = without == matching_nothing && matching.is_subset(&without) && matching != without;
+        assert_eq!(
+            admits,
+            opened && !v.set,
+            "named as admitting exactly where a missing claim is read as one matching nothing and a matching claim would refuse: {seen}"
+        );
+        refusing += usize::from(refuses);
+        admitting += usize::from(admits);
+        neither += usize::from(!refuses && !admits);
         db.batch_execute(&format!("DROP SCHEMA {rows} CASCADE; DROP SCHEMA {auth} CASCADE;")).expect("drop the schemas");
     }
-    assert!(named >= 5 && silent >= 5, "the grid names some terms and leaves others: {named} named, {silent} silent");
-    eprintln!("undecided grid: {named} variants named and answered otherwise without the claim, {silent} silent and answered alike");
+    assert!(
+        neither >= 2 && refusing >= 2 && admitting >= 2,
+        "the grid names terms in both directions and leaves others: {neither} neither, {refusing} refusing, {admitting} admitting"
+    );
+    eprintln!("undecided grid: {neither} variants named neither way, {refusing} as refusing, {admitting} as admitting");
 }

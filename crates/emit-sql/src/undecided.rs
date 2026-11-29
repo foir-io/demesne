@@ -3,25 +3,27 @@ use demesne_gocompat::quote;
 use demesne_model::SpecExt;
 use demesne_model::analysis::{Cut, CutAt, access_for, composition_cut};
 use demesne_syntax::{Builtin, Finding, Object, PermNode, Quantifier, Repr, Term, TermKind};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 struct At {
-    above: bool,
+    narrows: bool,
     holds: bool,
+    opens: bool,
 }
 
 impl At {
-    const TOP: At = At { above: false, holds: false };
-    const UPPER_BOUND: At = At { above: true, holds: true };
+    const TOP: At = At { narrows: false, holds: false, opens: false };
+    const UPPER_BOUND: At = At { narrows: true, holds: true, opens: false };
 
     fn negated(self) -> At {
-        At { above: !self.above, holds: false }
+        At { narrows: !self.narrows, holds: false, opens: !self.narrows }
     }
 
     fn inside(self, quantifier: Option<Quantifier>) -> At {
         match quantifier {
-            Some(Quantifier::None) => At { above: !self.above, holds: !self.above },
-            Some(Quantifier::Every) | None => At { above: self.above, holds: self.above },
+            Some(Quantifier::None) => At { narrows: !self.narrows, holds: !self.narrows, opens: false },
+            Some(Quantifier::Every) | None => At { narrows: self.narrows, holds: self.narrows, opens: false },
         }
     }
 }
@@ -29,6 +31,12 @@ impl At {
 struct Asked {
     site: String,
     via: Option<(String, usize)>,
+}
+
+#[derive(Clone, Copy)]
+enum Reading {
+    Refuses,
+    Admits,
 }
 
 fn arm_op(access: &str) -> &'static str {
@@ -39,43 +47,57 @@ fn arm_op(access: &str) -> &'static str {
     }
 }
 
+struct Walk<'w> {
+    sql: &'w Sql<'w>,
+    carried: &'w BTreeSet<String>,
+    out: Vec<Finding>,
+}
+
 impl Sql<'_> {
-    pub(crate) fn undecided(&self) -> Vec<Finding> {
-        let mut out = Vec::new();
+    pub(crate) fn undecided(&self, carried: &BTreeSet<String>) -> Vec<Finding> {
+        let mut walk = Walk { sql: self, carried, out: Vec::new() };
         for obj in &self.s.objects {
             for (site, access, tree) in enforced(obj) {
-                self.walk(obj, access, tree, At::TOP, &Asked { site, via: None }, &mut out);
+                walk.node(obj, access, tree, At::TOP, &Asked { site, via: None });
             }
         }
-        out
+        walk.out
     }
+}
 
-    fn walk(&self, obj: &Object, access: &str, n: &PermNode, at: At, asked: &Asked, out: &mut Vec<Finding>) {
+impl Walk<'_> {
+    fn node(&mut self, obj: &Object, access: &str, n: &PermNode, at: At, asked: &Asked) {
         match n {
-            PermNode::Leaf(t) => self.walk_leaf(obj, access, t, at, asked, out),
-            PermNode::Not(k) => self.walk(obj, access, k, at.negated(), asked, out),
+            PermNode::Leaf(t) => self.leaf(obj, access, t, at, asked),
+            PermNode::Not(k) => self.node(obj, access, k, at.negated(), asked),
             PermNode::And(kids) | PermNode::Or(kids) => {
                 for k in kids {
-                    self.walk(obj, access, k, at, asked, out);
+                    self.node(obj, access, k, at, asked);
                 }
             }
         }
     }
 
-    fn walk_leaf(&self, obj: &Object, access: &str, t: &Term, at: At, asked: &Asked, out: &mut Vec<Finding>) {
+    fn leaf(&mut self, obj: &Object, access: &str, t: &Term, at: At, asked: &Asked) {
         if let Some(scope) = t.some_scope() {
-            return self.walk(obj, access, &scope.body, at.inside(None), asked, out);
+            return self.node(obj, access, &scope.body, at.inside(None), asked);
         }
         if let Some(scope) = t.declared_scope() {
-            return self.walk(obj, access, &scope.body, at.inside(Some(scope.quantifier)), asked, out);
+            return self.node(obj, access, &scope.body, at.inside(Some(scope.quantifier)), asked);
         }
         if let Some(claim) = self.undecided_without(obj, t) {
-            if at.holds {
-                push_once(out, finding(asked, t, &claim));
+            let reading = match (at.holds, at.opens) {
+                _ if self.carried.contains(&claim) => None,
+                (true, _) => Some(Reading::Refuses),
+                (false, true) => Some(Reading::Admits),
+                (false, false) => None,
+            };
+            if let Some(f) = reading.map(|reading| finding(asked, t, &claim, reading)).filter(|f| !self.out.contains(f)) {
+                self.out.push(f);
             }
             return;
         }
-        if asked.via.is_some() || !at.above {
+        if asked.via.is_some() || !at.narrows {
             return;
         }
         let Some(Repr::Composition(vc)) = obj.relations.iter().find(|r| r.name == t.ident()).map(|r| &r.repr) else { return };
@@ -84,7 +106,7 @@ impl Sql<'_> {
         let op = arm_op(access);
         let Some(pm) = base.perms.iter().find(|pm| pm.has_layer("rls") && pm.maps() == op) else { return };
         let inlined = Asked { site: asked.site.clone(), via: Some((t.display(), t.pos.line)) };
-        self.walk(&base, access, &pm.tree, At::UPPER_BOUND, &inlined, out);
+        self.node(&base, access, &pm.tree, At::UPPER_BOUND, &inlined);
     }
 
     fn undecided_without(&self, obj: &Object, t: &Term) -> Option<String> {
@@ -93,7 +115,7 @@ impl Sql<'_> {
             TermKind::Ref { ident, walk_verb: None } => {
                 let r = obj.relations.iter().find(|r| &r.name == ident)?;
                 let Repr::Column(_) = &r.repr else { return None };
-                let sub = self.s.subject_by_name(r.types.first()?)?;
+                let sub = self.sql.s.subject_by_name(r.types.first()?)?;
                 (sub.transient && !sub.transient_set && !sub.identifies().is_empty()).then(|| sub.identifies().to_string())
             }
             TermKind::Ref { .. } | TermKind::Mode { .. } | TermKind::Grant(_) | TermKind::Builtin(_) => None,
@@ -112,22 +134,21 @@ fn enforced(obj: &Object) -> Vec<(String, &'static str, &PermNode)> {
     rules
 }
 
-fn push_once(out: &mut Vec<Finding>, f: Finding) {
-    if !out.contains(&f) {
-        out.push(f);
-    }
-}
-
-fn finding(asked: &Asked, t: &Term, claim: &str) -> Finding {
+fn finding(asked: &Asked, t: &Term, claim: &str, reading: Reading) -> Finding {
     let what = format!("{} is undecided for a request that carries no {} claim", t.display(), quote(claim));
-    match &asked.via {
-        None => Finding::at(t.pos.line, format!("{}: {what}, and here an undecided term counts as holding, so it refuses such a request", asked.site)),
-        Some((via, line)) => Finding::at(
-            *line,
-            format!(
-                "{}: {via} is asked by its upper bound, and in the rule it follows, {what} (line {}): such a request counts as reaching every row it names, so it refuses the request",
-                asked.site, t.pos.line
-            ),
+    let message = match (&asked.via, reading) {
+        (None, Reading::Refuses) => format!("{}: {what}, and here an undecided term counts as holding, so it refuses such a request", asked.site),
+        (None, Reading::Admits) => {
+            format!("{}: {what}, and the `not` over it reads an undecided term as false, so it admits such a request as if the term were false", asked.site)
+        }
+        (Some((via, _)), Reading::Refuses) => format!(
+            "{}: {via} is asked by its upper bound, and in the rule it follows, {what} (line {}): such a request counts as reaching every row it names, so it refuses the request",
+            asked.site, t.pos.line
         ),
-    }
+        (Some((via, _)), Reading::Admits) => format!(
+            "{}: {via} is asked by its upper bound, and in the rule it follows, {what} (line {}): the `not` over it reads an undecided term as false, so it admits such a request",
+            asked.site, t.pos.line
+        ),
+    };
+    Finding::at(asked.via.as_ref().map_or(t.pos.line, |(_, line)| *line), message)
 }
