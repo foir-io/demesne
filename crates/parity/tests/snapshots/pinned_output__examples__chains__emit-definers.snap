@@ -413,6 +413,21 @@ END
 $$;
 GRANT EXECUTE ON FUNCTION auth.doc_composition_lent(text, text, text, text) TO PUBLIC;
 
+CREATE OR REPLACE FUNCTION auth.doc_composition_lent(p_doc_id text, p_access text, p_slot text)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+STRICT
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+#variable_conflict use_column
+BEGIN
+  RETURN auth.doc_composition_lent(p_doc_id, p_access, p_slot, NULL);
+END
+$$;
+GRANT EXECUTE ON FUNCTION auth.doc_composition_lent(text, text, text) TO PUBLIC;
+
 
 --- stderr ---
 

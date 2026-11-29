@@ -648,6 +648,14 @@ fn ddl_before(src: &str) -> Option<String> {
     Some(ddl)
 }
 
+fn ddl_v9(src: &str) -> Option<String> {
+    let s = demesne_syntax_v9::parse(src).ok()?;
+    demesne_emit_sql_v9::validate(&s).ok()?;
+    let mut ddl = String::new();
+    demesne_emit_sql_v9::Sql::new(&s).write_all_sql(&mut ddl).ok()?;
+    Some(ddl)
+}
+
 fn ddl_v4(src: &str) -> Option<(String, Option<demesne_emit_sql::Manifest>)> {
     let s = demesne_syntax_v4::parse(src).ok()?;
     demesne_emit_sql_v4::validate(&s).ok()?;
@@ -1492,4 +1500,35 @@ fn by_definer(sql: &str, s: &demesne_syntax::Spec, known: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[test]
+fn every_function_9_0_0_emits_for_a_spec_is_emitted_still() {
+    let functions = |sql: &str| -> BTreeSet<String> {
+        demesne_emit_sql::objects(sql)
+            .expect("the SQL splits into its objects")
+            .into_iter()
+            .filter_map(|(object, _)| match object {
+                demesne_emit_sql::Object::Function(sig) => Some(sig),
+                _ => None,
+            })
+            .collect()
+    };
+    let (mut compared, mut earlier_forms, mut gone) = (0, 0, Vec::new());
+    for (name, src) in every_spec() {
+        let (Some((_, now)), Some(before)) = (ddl_now(&src), ddl_v9(&src)) else { continue };
+        compared += 1;
+        let kept = functions(&now);
+        let arity = |sig: &str| sig.split_once('(').map_or(0, |(_, rest)| rest.trim_end_matches(')').split(',').filter(|a| !a.trim().is_empty()).count());
+        let later_form = |sig: &str| kept.iter().any(|other| other.split('(').next() == sig.split('(').next() && arity(other) == arity(sig) + 1);
+        for sig in functions(&before) {
+            earlier_forms += usize::from(kept.contains(&sig) && later_form(&sig));
+            if !kept.contains(&sig) {
+                gone.push(format!("{name}: {sig}"));
+            }
+        }
+    }
+    assert!(gone.is_empty(), "a function 9.0.0 emits that a caller may have written against is gone:\n{}", gone.join("\n"));
+    assert!(compared > 150, "only {compared} specs compared");
+    assert!(earlier_forms > 0, "a composition's earlier form, the one public function no policy calls, is kept in the corpus beside the form a policy calls");
 }

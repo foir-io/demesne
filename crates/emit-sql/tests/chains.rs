@@ -425,3 +425,17 @@ fn a_composition_under_not_is_followed_by_its_upper_bound_and_a_declared_row_is_
         "an own rule that an exception always bars admits nobody"
     );
 }
+
+#[test]
+fn the_manifest_names_the_policy_under_the_form_it_calls_and_none_under_the_earlier_form() {
+    let src = spec("", &path(), VIEW);
+    let s = demesne_syntax::parse(&src).expect("the spec parses");
+    let mut sql = String::new();
+    Sql::new(&s).write_all_sql(&mut sql).expect("the spec emits");
+    let heads = demesne_emit_sql::Manifest::from_sql(&sql).expect("a manifest").heads.expect("the heads");
+    let policies = |sig: &str| heads.get(sig).unwrap_or_else(|| panic!("no head for {sig}: {:?}", heads.keys().collect::<Vec<_>>())).policies.clone();
+    let lent = "auth.doc_composition_lent";
+    let asked: Vec<_> = policies(&format!("{lent}(text, text, text, text)")).into_iter().map(|(_, name)| name).collect();
+    assert!(asked.contains(&"docs_select".to_string()), "the policy calls the form taking the statement token: {asked:?}");
+    assert!(policies(&format!("{lent}(text, text, text)")).is_empty(), "no policy calls the earlier form, which only passes NULL to the later one");
+}

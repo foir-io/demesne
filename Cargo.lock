@@ -214,6 +214,19 @@ dependencies = [
 
 [[package]]
 name = "demesne-emit-sql"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63d98584447e68a0bfe133c57c6ef7378dab851dbe9f5535d145a4a2cf0461fe"
+dependencies = [
+ "demesne-gocompat 9.0.0",
+ "demesne-model 9.0.0",
+ "demesne-runtime 9.0.0",
+ "demesne-syntax 9.0.0",
+ "sha2",
+]
+
+[[package]]
+name = "demesne-emit-sql"
 version = "9.1.0"
 dependencies = [
  "demesne-gocompat 9.1.0",
@@ -248,6 +261,12 @@ checksum = "b21e84bbb5a035915729edb400b622b06b624eb5bdcdc9d4d1f3167574c0d7b0"
 
 [[package]]
 name = "demesne-gocompat"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80ff3fb7e12290787456a74fd09fcb3e8cb26c0479355ef538ee6e3ccb44c07e"
+
+[[package]]
+name = "demesne-gocompat"
 version = "9.1.0"
 
 [[package]]
@@ -270,6 +289,17 @@ dependencies = [
  "demesne-gocompat 4.0.0",
  "demesne-runtime 4.0.0",
  "demesne-syntax 4.0.0",
+]
+
+[[package]]
+name = "demesne-model"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a30c1fd5cc55331802e6da7fc5c1dd406119f0005ca851765b781cd9c3d5139d"
+dependencies = [
+ "demesne-gocompat 9.0.0",
+ "demesne-runtime 9.0.0",
+ "demesne-syntax 9.0.0",
 ]
 
 [[package]]
@@ -322,11 +352,13 @@ version = "9.1.0"
 dependencies = [
  "demesne-emit-sql 1.1.0",
  "demesne-emit-sql 4.0.0",
+ "demesne-emit-sql 9.0.0",
  "demesne-emit-sql 9.1.0",
  "demesne-model 9.1.0",
  "demesne-postgres",
  "demesne-syntax 1.1.0",
  "demesne-syntax 4.0.0",
+ "demesne-syntax 9.0.0",
  "demesne-syntax 9.1.0",
  "postgres",
 ]
@@ -347,6 +379,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "880e018c90c26e1370c6f7ff5009c29a73bae2de907ba49e8591eef636adaa7a"
 dependencies = [
  "demesne-gocompat 4.0.0",
+]
+
+[[package]]
+name = "demesne-runtime"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2c5aafa85b6ba40b34daac22c87c2507e128187830930b4e3435dc22e84ad87"
+dependencies = [
+ "demesne-gocompat 9.0.0",
 ]
 
 [[package]]
@@ -406,6 +447,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26bfcb66fc642e801f3521f172bcd1b230c5b7a677f521d9fe2ac859d7fc51d5"
 dependencies = [
  "demesne-gocompat 4.0.0",
+]
+
+[[package]]
+name = "demesne-syntax"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9e1682dc1f1b395d279cb711aeb128d4c5600b0d9e220c2b2a7af5ad2038397"
+dependencies = [
+ "demesne-gocompat 9.0.0",
 ]
 
 [[package]]

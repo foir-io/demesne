@@ -388,14 +388,27 @@ impl<'a> Sql<'a> {
         let schema = self.s.definer_schema();
         let setting = (crate::remembered::plain(schema) && crate::remembered::plain(&name)).then(|| format!("demesne.{schema}.{name}.memo"));
         let body = memo_body(setting.as_deref(), &required, &memo_arms);
-        Ok(vec![GenFn {
-            name,
-            params: params.into_iter().chain([Param::typed("p_statement", "text")]).collect(),
-            body,
+        let passed: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        let earlier = GenFn {
+            name: name.clone(),
+            body: format!("#variable_conflict use_column\nBEGIN\n  RETURN {schema}.{name}({}, NULL);\nEND", passed.join(", ")),
+            params: params.clone(),
             raw_body: true,
             language: Language::Plpgsql,
+            strict: true,
             ..Default::default()
-        }])
+        };
+        Ok(vec![
+            GenFn {
+                name,
+                params: params.into_iter().chain([Param::typed("p_statement", "text")]).collect(),
+                body,
+                raw_body: true,
+                language: Language::Plpgsql,
+                ..Default::default()
+            },
+            earlier,
+        ])
     }
 
     fn composition_arms(

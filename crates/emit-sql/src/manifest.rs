@@ -99,9 +99,16 @@ impl Manifest {
                 heads.insert(sig.clone(), Head { parameters, returns, policies: BTreeSet::new() });
             }
         }
+        let name_of = |sig: &str| sig.split('(').next().unwrap_or_default().to_string();
+        let names: Vec<String> = heads.keys().map(|sig| name_of(sig)).collect();
+        let overloaded = |sig: &str| names.iter().filter(|n| **n == name_of(sig)).count() > 1;
         for (object, stmt) in &made {
             let Object::Policy { table, name } = object else { continue };
-            let calls = |sig: &str| stmt.contains(&format!("{}(", sig.split('(').next().unwrap_or_default()));
+            let calls = |sig: &str| {
+                let call = format!("{}(", name_of(sig));
+                stmt.contains(&call)
+                    && (!overloaded(sig) || crate::genfn::arity_of(&sig[call.len() - 1..]).is_some_and(|n| crate::genfn::calls_with(stmt, &call, n)))
+            };
             for (_, head) in heads.iter_mut().filter(|(sig, _)| calls(sig)) {
                 head.policies.insert((table.clone(), name.clone()));
             }

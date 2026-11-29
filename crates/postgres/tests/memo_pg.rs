@@ -262,3 +262,35 @@ fn a_change_between_the_statements_one_function_runs_counts() {
     assert_eq!(got, "30/0", "within one client statement, the statement after the change reads it");
     at.remove(&mut db);
 }
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn the_form_9_0_0_called_answers_as_the_one_a_policy_calls() {
+    let mut db = connect();
+    let at = install(&mut db, "earlier", 30, 3);
+    for (claims, reads) in [(ANN, true), (BOB, false)] {
+        let mut tx = db.transaction().expect("a transaction");
+        as_caller(&mut tx, claims, SLOTS);
+        let asked = |tx: &mut Transaction<'_>, args: &str| -> Vec<bool> {
+            tx.query(
+                &format!(
+                    "SELECT {}.doc_composition_lent('d' || lpad(g::text, 6, '0'), 'read', 'f1'{args}) IS TRUE FROM generate_series(1, 30) g ORDER BY g",
+                    at.auth
+                ),
+                &[],
+            )
+            .expect("the composition asked directly")
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+        };
+        let earlier = asked(&mut tx, "");
+        let without_a_statement = asked(&mut tx, ", NULL");
+        let with_one = asked(&mut tx, ", (SELECT gen_random_uuid()::text)");
+        tx.rollback().expect("rollback");
+        assert_eq!(earlier.len(), 30);
+        assert!(earlier.iter().all(|r| *r == reads), "{claims}: the three-argument form answers {reads} for every borrower: {earlier:?}");
+        assert_eq!((&earlier, &earlier), (&without_a_statement, &with_one), "{claims}: every form answers alike");
+    }
+    at.remove(&mut db);
+}

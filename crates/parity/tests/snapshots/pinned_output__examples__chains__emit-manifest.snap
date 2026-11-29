@@ -8,6 +8,7 @@ exit: 0
   "manifest": 1,
   "functions": [
     "auth.demesne_instant(text)",
+    "auth.doc_composition_lent(text, text, text)",
     "auth.doc_composition_lent(text, text, text, text)",
     "auth.doc_composition_lent_0(text, text, text)",
     "auth.doc_shared_keyed(text, text, text)",
@@ -32,6 +33,7 @@ exit: 0
     "auth.spaces_admits(text, jsonb)"
   ],
   "internal": [
+    "auth.doc_composition_lent(text, text, text)",
     "auth.doc_composition_lent(text, text, text, text)",
     "auth.doc_shared_keyed(text, text, text)",
     "auth.doc_terms_hold(text, text, jsonb)",
@@ -101,6 +103,12 @@ exit: 0
       "function": "auth.demesne_instant(text)",
       "parameters": "p_text text",
       "returns": "timestamptz",
+      "policies": []
+    },
+    {
+      "function": "auth.doc_composition_lent(text, text, text)",
+      "parameters": "p_doc_id text, p_access text, p_slot text",
+      "returns": "boolean",
       "policies": []
     },
     {
@@ -232,6 +240,10 @@ exit: 0
     {
       "object": "function auth.demesne_instant(text)",
       "digest": "60088154c2ffe9f226d297cef7b6334a7d5e48002080858e0c4f80b9067f3e9a"
+    },
+    {
+      "object": "function auth.doc_composition_lent(text, text, text)",
+      "digest": "ffff8c27a8884f451903571757b07fa84ce64a9f6fa1a76f39423e6f9aa6f698"
     },
     {
       "object": "function auth.doc_composition_lent(text, text, text, text)",

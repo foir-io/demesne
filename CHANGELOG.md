@@ -15,9 +15,13 @@ nothing grows however many statements run. It is keyed by the exact text of
 the claims, each `request.<name>` setting the rule reads and the statement's
 start time, so a change within a statement starts it again. A token that never
 shares stops using it. The function is PARALLEL UNSAFE, as every emitted
-function is. **The top-level composition function gains a fourth argument:** a
-caller of its own passes NULL, which judges each call on its own as before, or a
-value no other statement passes. `memo_pg` checks the memo against forced
+function is. The form without `p_statement` stays, as a wrapper that passes
+NULL, so a caller of its own changes nothing and passing a token is opt-in; the
+checks that every public function is one a policy calls name it as their one
+exception, and match a call by its number of arguments. The emitter orders the
+two forms, and the manifest names the policies that call each, by the same count
+wherever a name is shared. The release check now also holds this release to
+9.0.0: every function 9.0.0 emits for a spec, this release emits still. `memo_pg` checks the memo against forced
 parallel plans, 10,000 statements in a transaction and in a session, inputs
 changed within a statement and slots given again after a change; the chain grid
 answers alike under a forced parallel plan; write-reach still reads the call as

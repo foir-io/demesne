@@ -1569,9 +1569,12 @@ PARALLEL UNSAFE, as every function demesne emits is. A definers schema or
 function whose name is not in lower case keeps no memo, since a setting's name
 is folded to lower case and two such names could meet.
 
-The function takes the token as its last argument, `p_statement`. A function
-demesne emits that calls it passes NULL, which judges each call on its own. If
-you call it yourself, pass NULL, or a value no other statement passes.
+The function takes the token as its last argument, `p_statement`. NULL judges
+each call on its own, which is what a function demesne emits passes when it
+calls one. The form without the argument, which earlier releases emitted, is
+still there and passes NULL, so a call of your own needs no change. To share
+answers across your own statement's rows, pass a value no other statement
+passes, as the policy does.
 
 A helper the policy calls for every row must check that it is asked about the
 caller, and parsing the claims for each call would cost more than the lookup it
