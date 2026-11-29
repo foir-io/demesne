@@ -9,26 +9,26 @@ and the function keeps each ancestor's answer under it in transaction-local
 settings while the statement runs. Rows that share an ancestor pay for one
 judgment of its rule: over 3000 rows and three ancestors, a list read went from
 58 to 27 µs a row and an update from 505 to 173; with every row its own
-ancestor, the cost is unchanged. A statement that asks about one row pays to set
-the memo up, about 13 µs a call site: a point read went from about 207 to 249
-µs. The memo uses a fixed set of setting names per
-function (a directory, its head and eight slots of at most 64 answers), so
-nothing grows however many statements run. It is keyed by the exact text of
-the claims, each `request.<name>` setting the rule reads and the statement's
-start time, so a change within a statement starts it again. A token that never
-shares stops using it. The function is PARALLEL UNSAFE, as every emitted
-function is. The form without `p_statement` stays, as a wrapper that passes
-NULL, so a caller of its own changes nothing and passing a token is opt-in; the
-checks that every public function is one a policy calls name it as their one
-exception, and match a call by its number of arguments. The emitter orders the
-two forms, and the manifest names the policies that call each, by the same count
-wherever a name is shared. The release check now also holds this release to
-9.0.0: every function 9.0.0 emits for a spec, this release emits still.
-`memo_pg` checks the memo against forced parallel plans, 10,000 statements in
-a transaction and in a session, inputs changed within a statement and slots
-given again after a change; the chain grid answers alike under a forced
-parallel plan; write-reach still reads the call as one term. The release check
-states the change.
+ancestor, the cost is unchanged. A call only notes a token the first time it
+sees it, in `.memo_once`, and sets the memo up on its second, so a statement
+that asks about one row pays little: a point read went from about 158 µs to 168.
+The memo uses a fixed set of setting names per function (a directory, its head
+and eight slots of at most 64 answers), so nothing grows however many statements
+run. It is keyed by the exact text of the claims, each `request.<name>` setting
+the rule reads and the statement's start time, so a change within a statement
+starts it again. A token that never shares stops using it. The function is
+PARALLEL UNSAFE, as every emitted function is. The form without `p_statement`
+stays, as a wrapper that passes NULL, so a caller of its own changes nothing and
+passing a token is opt-in; the checks that every public function is one a policy
+calls name it as their one exception, and match a call by its number of
+arguments. The emitter orders the two forms, and the manifest names the policies
+that call each, by the same count wherever a name is shared. The release check
+now also holds this release to 9.0.0: every function 9.0.0 emits for a spec,
+this release emits still. `memo_pg` checks the memo against forced parallel
+plans, 10,000 statements in a transaction and in a session, inputs changed
+within a statement and slots given again after a change; the chain grid answers
+alike under a forced parallel plan; write-reach still reads the call as one
+term. The release check states the change.
 
 A route's path is judged only when its ancestor admits, and its answer is kept
 under the path's key in eight slots of its own, so rows that share a path share

@@ -13,6 +13,7 @@ pub(crate) const STATEMENT: &str = "(SELECT gen_random_uuid()::text)";
 const MEMO_HEAD: &str = "__demesne_memo_head__";
 const MEMO_SLOTS: usize = 8;
 const MEMO_ENTRIES: usize = 64;
+const MEMO_ONCE_BYTES: usize = 512;
 const ROUTE: &str = "demesne_route";
 use demesne_runtime::quote_literal;
 use demesne_syntax::{CompPath, Object, Perm, PermNode, Quantifier, Relation, Repr, SomeScope, Subject, Term, ViaComposition};
@@ -126,13 +127,11 @@ fn memo_body(setting: Option<&str>, required: &[String], arms: &[MemoArm]) -> St
     b
 }
 
-fn memo_preamble(setting: &str, required: &str, paths: bool) -> String {
-    let base = setting.trim_matches('\'');
-    let (slots, path_slots, head_setting) = (quote_literal(&format!("{base}_")), quote_literal(&format!("{base}_p")), quote_literal(&format!("{base}_head")));
-    let (declared, cleared, opened) = if paths {
+fn slot_parts(slots: &str, path_slots: &str, paths: bool) -> (String, String, String) {
+    if paths {
         (
             "  demesne_paths_on boolean := false;\n  demesne_paths_name text;\n  demesne_paths text := '';\n".to_string(),
-            format!(", set_config({path_slots} || demesne_next, '', true)"),
+            format!("        demesne_set := set_config({path_slots} || demesne_next, '', true);\n"),
             format!(
                 "      demesne_on := substr(demesne_dir, demesne_at - 1, 1) <> 'a';
       demesne_paths_on := substr(demesne_dir, demesne_at - 1, 1) <> 'p';
@@ -156,7 +155,14 @@ fn memo_preamble(setting: &str, required: &str, paths: bool) -> String {
 "
             ),
         )
-    };
+    }
+}
+
+fn memo_preamble(setting: &str, required: &str, paths: bool) -> String {
+    let base = setting.trim_matches('\'');
+    let (slots, path_slots, head_setting) = (quote_literal(&format!("{base}_")), quote_literal(&format!("{base}_p")), quote_literal(&format!("{base}_head")));
+    let once = quote_literal(&format!("{base}_once"));
+    let (declared, cleared, opened) = slot_parts(&slots, &path_slots, paths);
     format!(
         "#variable_conflict use_column
 DECLARE
@@ -167,6 +173,7 @@ DECLARE
   demesne_on boolean := false;
   demesne_slot_name text;
   demesne_slot text := '';
+  demesne_set text;
 {declared}  demesne_entry text;
   demesne_found integer;
   demesne_ok boolean;
@@ -178,12 +185,16 @@ BEGIN
   IF p_statement IS NOT NULL THEN
     demesne_dir := coalesce(current_setting({setting}, true), '');
     demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
-    IF demesne_at = 0 OR substr(demesne_dir, demesne_at - 1, 1) <> '-' THEN
+    IF (CASE
+      WHEN demesne_at > 0 THEN substr(demesne_dir, demesne_at - 1, 1) <> '-'
+      WHEN strpos(coalesce(current_setting({once}, true), ''), chr(2) || p_statement || chr(3)) > 0 THEN true
+      ELSE length(set_config({once}, left(chr(2) || p_statement || chr(3) || coalesce(current_setting({once}, true), ''), {MEMO_ONCE_BYTES}), true)) < 0
+    END) THEN
       demesne_head := chr(1) || statement_timestamp()::text || {MEMO_HEAD};
       IF current_setting({head_setting}, true) IS DISTINCT FROM demesne_head OR left(demesne_dir, 1) <> chr(4) THEN
         demesne_dir := chr(4) || '0';
         demesne_at := 0;
-        PERFORM set_config({head_setting}, demesne_head, true);
+        demesne_set := set_config({head_setting}, demesne_head, true);
       END IF;
       IF demesne_at = 0 THEN
         demesne_next := substr(demesne_dir, 2, 1);
@@ -192,8 +203,9 @@ BEGIN
           demesne_dir := left(demesne_dir, demesne_at - 1) || substr(demesne_dir, demesne_at + strpos(substr(demesne_dir, demesne_at), chr(3)));
         END IF;
         demesne_dir := overlay(demesne_dir PLACING ((demesne_next::integer + 1) % {MEMO_SLOTS})::text FROM 2 FOR 1) || chr(5) || demesne_next || '+' || chr(2) || p_statement || chr(3);
-        PERFORM set_config({setting}, demesne_dir, true), set_config({slots} || demesne_next, '', true){cleared};
-        demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
+        demesne_set := set_config({setting}, demesne_dir, true);
+        demesne_set := set_config({slots} || demesne_next, '', true);
+{cleared}        demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
       END IF;
 {opened}    END IF;
   END IF;
@@ -226,18 +238,19 @@ fn remembered(setting: &str, access: &str, (marker, key): (&str, &str), judged: 
 {pad}  demesne_ok := substr({slot}, demesne_found + length(demesne_entry), 1) = 't';
 {pad}  IF left({slot}, 1) <> 'h' THEN
 {pad}    {slot} := 'h' || {slot};
-{pad}    PERFORM set_config({name}, {slot}, true);
+{pad}    {slot} := set_config({name}, {slot}, true);
 {pad}  END IF;
 {pad}ELSE
 {pad}  demesne_ok := {judged};
 {pad}  IF {on} THEN
 {pad}    IF length({slot}) - length(replace({slot}, chr(4), '')) < {MEMO_ENTRIES} THEN
 {pad}      {slot} := {slot} || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
-{pad}      PERFORM set_config({name}, {slot}, true);
+{pad}      {slot} := set_config({name}, {slot}, true);
 {pad}    ELSIF left({slot}, 1) <> 'h' THEN
 {pad}      {on} := false;
 {pad}      demesne_dir := overlay(demesne_dir PLACING {off} FROM demesne_at - 1 FOR 1);
-{pad}      PERFORM set_config({setting}, demesne_dir, true), set_config({name}, '', true);
+{pad}      demesne_dir := set_config({setting}, demesne_dir, true);
+{pad}      {slot} := set_config({name}, '', true);
 {pad}    END IF;
 {pad}  END IF;
 {pad}END IF;

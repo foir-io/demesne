@@ -114,6 +114,7 @@ fn memo_bytes(tx: &mut Transaction<'_>, at: &Installed) -> i64 {
     let names: Vec<String> = [at.memo(), format!("{}_head", at.memo())]
         .into_iter()
         .chain((0..8).flat_map(|slot| [format!("{}_{slot}", at.memo()), format!("{}_p{slot}", at.memo())]))
+        .chain([format!("{}_once", at.memo())])
         .collect();
     let reads: Vec<String> = names.iter().map(|name| format!("coalesce(length(current_setting('{name}', true)), 0)")).collect();
     count(tx, &format!("SELECT ({})::bigint", reads.join(" + ")))
@@ -220,7 +221,7 @@ fn a_change_between_statements_counts_after_every_slot_has_been_taken_and_given_
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
 fn a_statement_stops_keeping_ancestors_or_paths_that_are_never_asked_twice_and_keeps_those_that_are() {
     let mut db = connect();
-    for (tag, ancestors, shared_paths, state) in [("shares", 3, false, 'p'), ("never", 500, false, '-'), ("paths", 500, true, 'a')] {
+    for (tag, ancestors, shared_paths, state) in [("shares", 3, false, 'p'), ("never", 500, false, '-'), ("paths_shared", 500, true, 'a')] {
         let at = install(&mut db, tag, 500, ancestors);
         if shared_paths {
             db.batch_execute(&format!("UPDATE {}.doc_lends SET trail = 'p' || (substr(borrower_id, 2)::integer % 3)", at.rows)).expect("three paths");
@@ -425,4 +426,37 @@ fn a_definers_schema_no_setting_can_name_judges_a_path_only_behind_an_ancestor_t
     assert!(!body.contains("set_config("), "a schema whose name is not lower case keeps no memo:\n{body}");
     assert_eq!(seen[0], (four_paths_answer(), 36), "the ancestor's reader: only the path whose hop needs a rule nobody holds refuses");
     assert_eq!(seen[1], (vec![Some(false); 48], 0), "the ancestor refuses the other caller whatever the path");
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn a_token_asked_once_is_only_noted_and_its_second_ask_sets_the_memo_up() {
+    let mut db = connect();
+    let at = install(&mut db, "once", 3, 1);
+    let mut tx = db.transaction().expect("a transaction");
+    as_caller(&mut tx, ANN, SLOTS);
+    let setting = |tx: &mut Transaction<'_>, name: String| -> String {
+        tx.query_one(&format!("SELECT coalesce(current_setting('{name}', true), '')"), &[]).expect("a setting").get(0)
+    };
+    let ask = |tx: &mut Transaction<'_>, token: &str| -> Option<bool> {
+        tx.query_one(&format!("SELECT {}.doc_composition_lent('d000001', 'read', 'f1', '{token}')", at.auth), &[]).expect("the composition").get(0)
+    };
+    let first = ask(&mut tx, "token-a");
+    let (dir_after_one, once_after_one) = (setting(&mut tx, at.memo()), setting(&mut tx, format!("{}_once", at.memo())));
+    let second = ask(&mut tx, "token-a");
+    let dir_after_two = setting(&mut tx, at.memo());
+    for k in 0..200 {
+        ask(&mut tx, &format!("token-{k:04}-of-a-statement-that-asks-once"));
+    }
+    let once_after_many = setting(&mut tx, format!("{}_once", at.memo()));
+    tx.rollback().expect("rollback");
+    at.remove(&mut db);
+    assert_eq!((first, second), (Some(true), Some(true)), "both asks answer as the rule does");
+    assert!(
+        dir_after_one.is_empty() && once_after_one.contains("\u{2}token-a\u{3}"),
+        "the first ask only notes its token: {dir_after_one:?} {once_after_one:?}"
+    );
+    assert!(dir_after_two.contains("\u{2}token-a\u{3}"), "the second ask sets the memo up for its token: {dir_after_two:?}");
+    assert!(once_after_many.len() <= 512, "the tokens noted once stay bounded: {} bytes", once_after_many.len());
+    assert!(once_after_many.starts_with("\u{2}token-0199-"), "the newest noted token is kept: {once_after_many:?}");
 }

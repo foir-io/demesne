@@ -247,7 +247,7 @@ exit: 0
     },
     {
       "object": "function auth.doc_composition_lent(text, text, text, text)",
-      "digest": "7bdd228d3ba65bd2d6119e8f19203e18f9c3036fda446958dad2167f3b89f578"
+      "digest": "858f897688e16f2578547a7c1c1565879cd97a7a2eb43b2e39084b67ec119727"
     },
     {
       "object": "function auth.doc_composition_lent_0(text, text, text)",

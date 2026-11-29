@@ -1552,10 +1552,11 @@ counts in the next statement of the same transaction. On a development machine,
 with 3000 rows over three ancestors, a list read went from 58 to 27 µs a row and
 an update from 505 to 173; over three ancestors and three paths that each ask a
 hop, from 61 to 11 and from 526 to 85. With every row its own ancestor, the cost
-is what it was: 33 and 534 µs a row before, 33 and 494 after. A statement that
-asks about one row shares nothing and pays to set the memo up, about 13 µs for
-each call site it asks on the same machine, so a point read went from about 207
-to 249 µs. Measure on your own data before you put a chain on a list read.
+is what it was: 33 and 534 µs a row before, 33 and 494 after. A call only notes
+a token the first time it sees it and sets the memo up on its second, so a
+statement that asks about one row pays little for it: a point read went from
+about 158 µs to 168, where setting the memo up on the first call had cost 192.
+Measure on your own data before you put a chain on a list read.
 
 Every function demesne writes in PL/pgSQL, a chain's helpers among them, is
 written so to keep its plans, and each is declared with
@@ -1568,7 +1569,8 @@ mode.
 The answers live in transaction-local settings named after the function:
 `demesne.<definers schema>.<function>.memo` and `.memo_head`, eight slots for
 ancestors, `.memo_0` to `.memo_7`, and, where a route has a path, eight for
-paths, `.memo_p0` to `.memo_p7`. That is a fixed set of names however many
+paths, `.memo_p0` to `.memo_p7`, beside `.memo_once`, which notes the tokens
+asked once in at most 512 bytes. That is a fixed set of names however many
 statements run, which matters because a session never frees a setting's name.
 Each slot holds one token's answers, at most 64. A new token takes the next slot
 in turn, so the eight cover the call sites one statement asks: an update asks
