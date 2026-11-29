@@ -2,6 +2,27 @@
 
 ## v9.1.0
 
+A composition judges each ancestor once a statement. The policy passes the
+composition's function a token, `(SELECT gen_random_uuid()::text)`, which
+Postgres computes once for the statement, as its last argument, `p_statement`,
+and the function keeps each ancestor's answer under it in transaction-local
+settings while the statement runs. Rows that share an ancestor pay for one
+judgment of its rule: over 3000 rows and three ancestors, a list read went from
+55 to 24 µs a row and an update from 476 to 155; with every row its own
+ancestor, the cost is unchanged. The memo uses a fixed set of setting names per
+function (a directory, its head and eight slots of at most 64 answers), so
+nothing grows however many statements run. It is keyed by the exact text of
+the claims, each `request.<name>` setting the rule reads and the statement's
+start time, so a change within a statement starts it again. A token that never
+shares stops using it. The function is PARALLEL UNSAFE, as every emitted
+function is. **The top-level composition function gains a fourth argument:** a
+caller of its own passes NULL, which judges each call on its own as before, or a
+value no other statement passes. `memo_pg` checks the memo against forced
+parallel plans, 10,000 statements in a transaction and in a session, inputs
+changed within a statement and slots given again after a change; the chain grid
+answers alike under a forced parallel plan; write-reach still reads the call as
+one term. The release check states the change.
+
 A helper that returns a set, such as a declared closure's `<closure>_descendants`
 and `_ancestors` or a grant's `_set`, is emitted as valid PL/pgSQL when a chain
 reaches it: `RETURN QUERY SELECT <body>;`. On a spec with a `path … along`

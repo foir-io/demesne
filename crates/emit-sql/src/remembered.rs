@@ -7,7 +7,7 @@ pub(crate) struct Remembered {
     claims: String,
 }
 
-fn plain(part: &str) -> bool {
+pub(crate) fn plain(part: &str) -> bool {
     part.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_') && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 

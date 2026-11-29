@@ -507,6 +507,15 @@ fn the_policy_answers_as_the_rule_says_for_every_caller_row_and_operation() {
     }
     assert_eq!(cells, 3 * 9 * 46);
     eprintln!("chains grid: {cells} cells agree with the rule, policy and evaluator both");
+    let answers =
+        |db: &mut Client| -> Vec<BTreeSet<String>> { ["select", "update", "delete"].iter().flat_map(|op| CALLERS.map(|who| reached(db, who, op))).collect() };
+    let serial = answers(&mut db);
+    db.batch_execute("SET debug_parallel_query = on; SET parallel_setup_cost = 0; SET parallel_tuple_cost = 0; SET min_parallel_table_scan_size = 0; SET max_parallel_workers_per_gather = 4;")
+        .expect("force parallel plans");
+    let forced = answers(&mut db);
+    db.batch_execute("RESET debug_parallel_query; RESET parallel_setup_cost; RESET parallel_tuple_cost; RESET min_parallel_table_scan_size; RESET max_parallel_workers_per_gather;")
+        .expect("reset");
+    assert_eq!(forced, serial, "a forced parallel plan answers every cell alike");
 
     let ann = CALLERS[0];
     let read = reached(&mut db, ann, "select");

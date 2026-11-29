@@ -47,6 +47,13 @@ pub struct Sql<'a> {
     binds: Binds,
     reads: Reads,
     borrow: Borrow,
+    asks: Asks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    PerCall,
+    OncePerStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +90,7 @@ impl<'a> Sql<'a> {
             binds: Binds::Parameters,
             reads: Reads::PerStatement,
             borrow: Borrow::ByDefiner,
+            asks: Asks::PerCall,
         }
     }
 

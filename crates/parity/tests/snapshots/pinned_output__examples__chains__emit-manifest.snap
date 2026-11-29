@@ -8,7 +8,7 @@ exit: 0
   "manifest": 1,
   "functions": [
     "auth.demesne_instant(text)",
-    "auth.doc_composition_lent(text, text, text)",
+    "auth.doc_composition_lent(text, text, text, text)",
     "auth.doc_composition_lent_0(text, text, text)",
     "auth.doc_shared_keyed(text, text, text)",
     "auth.doc_shared_keyed_inside(text, text, text)",
@@ -32,7 +32,7 @@ exit: 0
     "auth.spaces_admits(text, jsonb)"
   ],
   "internal": [
-    "auth.doc_composition_lent(text, text, text)",
+    "auth.doc_composition_lent(text, text, text, text)",
     "auth.doc_shared_keyed(text, text, text)",
     "auth.doc_terms_hold(text, text, jsonb)",
     "auth.keeper_memberin_space(text, text)",
@@ -104,8 +104,8 @@ exit: 0
       "policies": []
     },
     {
-      "function": "auth.doc_composition_lent(text, text, text)",
-      "parameters": "p_doc_id text, p_access text, p_slot text",
+      "function": "auth.doc_composition_lent(text, text, text, text)",
+      "parameters": "p_doc_id text, p_access text, p_slot text, p_statement text",
       "returns": "boolean",
       "policies": [
         {
@@ -234,8 +234,8 @@ exit: 0
       "digest": "60088154c2ffe9f226d297cef7b6334a7d5e48002080858e0c4f80b9067f3e9a"
     },
     {
-      "object": "function auth.doc_composition_lent(text, text, text)",
-      "digest": "392806bce765db4e6e0a0c12a9a16ecd870abd0ade719b38186ca725cba19939"
+      "object": "function auth.doc_composition_lent(text, text, text, text)",
+      "digest": "15bddd3d2a03a54dfd38c1f2b03a5f20e31e2960ad67a1bebe6a83bdf30885de"
     },
     {
       "object": "function auth.doc_composition_lent_0(text, text, text)",
@@ -303,7 +303,7 @@ exit: 0
     },
     {
       "object": "policy docs_select on public.docs",
-      "digest": "7e0d8458370cf82aadf6e97e1d43b542c978a530a53304ebeaa3734e2bfc1491"
+      "digest": "855d79c79659118eab3cb3db52a0010c0af83ab4c205c3a3d005139c1944fa58"
     },
     {
       "object": "policy keeper_profiles_select on public.keeper_profiles",

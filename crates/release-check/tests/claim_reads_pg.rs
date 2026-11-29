@@ -997,6 +997,68 @@ fn weigh_differences(name: &str, claims: &[Option<String>], old: &Judged, new: &
     }
 }
 
+fn without_statement_arguments(sql: &str, names: &BTreeSet<String>) -> String {
+    let mut out = sql.to_string();
+    for name in names {
+        let call = format!("{name}(");
+        let mut from = 0;
+        while let Some(found) = out[from..].find(&call) {
+            let open = from + found + call.len() - 1;
+            let close = open + bound_ends(&out[open..]) - 1;
+            let args = &out[open + 1..close];
+            let last = [", (SELECT gen_random_uuid()::text)", ", NULL"].into_iter().find(|arg| args.ends_with(arg));
+            match last {
+                Some(arg) => {
+                    out.replace_range(close - arg.len()..close, "");
+                    from = close - arg.len();
+                }
+                None => from = close,
+            }
+        }
+    }
+    out
+}
+
+fn with_compositions_as_v1_1_0(now: &str, before: &str) -> (String, String) {
+    let name = |sig: &str| sig.split('(').next().unwrap_or_default().to_string();
+    let objects = |sql: &str| demesne_emit_sql::objects(sql).expect("the SQL splits into its objects");
+    let asked_once: BTreeSet<String> = objects(now)
+        .into_iter()
+        .filter_map(|(object, stmt)| match object {
+            demesne_emit_sql::Object::Function(sig) if stmt.contains(", p_statement text)\nRETURNS") => Some(name(&sig)),
+            _ => None,
+        })
+        .collect();
+    let without = |sql: &str| {
+        let mut out = sql.to_string();
+        for (object, stmt) in objects(sql) {
+            let demesne_emit_sql::Object::Function(sig) = &object else { continue };
+            if !asked_once.contains(&name(sig)) {
+                continue;
+            }
+            if let Some(whole) = [format!("{stmt};\n\n"), format!("{stmt};\n")].into_iter().find(|whole| out.contains(whole.as_str())) {
+                out = out.replacen(&whole, "", 1);
+            }
+            for grant in [
+                format!("GRANT EXECUTE ON FUNCTION {sig} TO PUBLIC;\n"),
+                format!("REVOKE EXECUTE ON FUNCTION {sig} FROM PUBLIC, authenticated;\n"),
+                format!("REVOKE EXECUTE ON FUNCTION {sig} FROM PUBLIC;\n"),
+            ] {
+                out = out.replacen(&grant, "", 1);
+            }
+        }
+        out
+    };
+    let tidy = |sql: String| {
+        let mut out = sql.trim_start_matches('\n').to_string();
+        while out.contains("\n\n\n") {
+            out = out.replace("\n\n\n", "\n\n");
+        }
+        out
+    };
+    (tidy(without_statement_arguments(&without(now), &asked_once)), tidy(without(before)))
+}
+
 fn without_functions_the_prune_rule_drops(before: &str, dropped: &BTreeSet<String>) -> String {
     let name = |sig: &str| sig.split('(').next().unwrap_or_default().to_string();
     let mut out = before.to_string();
@@ -1302,6 +1364,7 @@ fn the_sql_differs_from_v1_1_0_only_in_the_ways_this_release_states() {
     for (name, src) in specs() {
         match (ddl_now(&src), ddl_before(&src)) {
             (Some((s, now)), Some(before)) => {
+                let (now, before) = with_compositions_as_v1_1_0(&now, &before);
                 let before = with_triggers_searching_the_tables_schema(&before, s.table_schema());
                 let dropped: BTreeSet<String> =
                     demesne_emit_sql::Sql::new(&s).unused_definers().unwrap_or_else(|e| panic!("{name}: {e}")).into_iter().collect();
@@ -1318,7 +1381,7 @@ fn the_sql_differs_from_v1_1_0_only_in_the_ways_this_release_states() {
                 } else {
                     assert_eq!(
                         now_read, before_read,
-                        "{name}: the SQL changed beyond its claim reads, the callers its sets answer, pg_temp last, the triggers' tables schema, the functions since pruned, the parameters declared and named as ids retyped to the spec's ids, the store copy's renamed parameter, and the claims a definer reads from its call"
+                        "{name}: the SQL changed beyond its claim reads, the callers its sets answer, pg_temp last, the triggers' tables schema, the functions since pruned, the parameters declared and named as ids retyped to the spec's ids, the store copy's renamed parameter, the claims a definer reads from its call, and the compositions that judge each ancestor once a statement"
                     );
                 }
                 compared += 1;

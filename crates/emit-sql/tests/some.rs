@@ -73,7 +73,7 @@ fn an_element_test_picks_the_branch_and_ordinary_terms_keep_their_meaning_inside
     for frag in [
         "(starts_with(demesne_element.v, 'read.edge.')) AND (auth.doc_named_keyed(",
         "OR (starts_with(demesne_element.v, 'read.open.')) AND (visibility = 'listed')",
-        "OR (starts_with(demesne_element.v, 'read.tree.')) AND (auth.doc_composition_parent(docs.id, 'read'))",
+        "OR (starts_with(demesne_element.v, 'read.tree.')) AND (auth.doc_composition_parent(docs.id, 'read', (SELECT gen_random_uuid()::text)))",
     ] {
         assert!(using.contains(frag), "lacks {frag:?}:\n{using}");
     }
@@ -300,7 +300,7 @@ fn a_some_whose_body_reads_no_element_tests_its_bounds_before_its_body() {
     let held = Sql::new(&s).claim("rules_held");
     let using = select_using(&src);
     let want = format!(
-        "CASE WHEN EXISTS (SELECT 1 FROM unnest(docs.rules_live) AS demesne_element(v) WHERE starts_with({EL}, 'read.') AND {EL} = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text({held}::jsonb) e))) THEN (auth.doc_composition_parent(docs.id, 'read') OR visibility = 'listed') IS TRUE ELSE false END"
+        "CASE WHEN EXISTS (SELECT 1 FROM unnest(docs.rules_live) AS demesne_element(v) WHERE starts_with({EL}, 'read.') AND {EL} = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text({held}::jsonb) e))) THEN (auth.doc_composition_parent(docs.id, 'read', (SELECT gen_random_uuid()::text)) OR visibility = 'listed') IS TRUE ELSE false END"
     );
     assert!(using.contains(&want), "{using}");
     let bare = select_using(&view("some r in rules_live (mode visibility = \"listed\")"));

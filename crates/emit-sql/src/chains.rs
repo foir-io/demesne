@@ -9,8 +9,14 @@ use demesne_model::analysis::{Bounded, Cut, CutAt, composition_cut, cut_tree, re
 use demesne_model::conditional::{ELEMENT, SLOT, row_term_sql};
 
 pub(crate) const HOP: &str = "demesne_hop";
+pub(crate) const STATEMENT: &str = "(SELECT gen_random_uuid()::text)";
+const MEMO_HEAD: &str = "__demesne_memo_head__";
+const MEMO_SLOTS: usize = 8;
+const MEMO_ENTRIES: usize = 64;
+const ROUTE: &str = "demesne_route";
 use demesne_runtime::quote_literal;
 use demesne_syntax::{CompPath, Object, Perm, PermNode, Quantifier, Relation, Repr, SomeScope, Subject, Term, ViaComposition};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 type R<T> = Result<T, String>;
@@ -27,6 +33,188 @@ fn widening_somes(n: &PermNode) -> Vec<&SomeScope> {
         PermNode::Not(_) => Vec::new(),
         PermNode::And(kids) | PermNode::Or(kids) => kids.iter().flat_map(widening_somes).collect(),
     }
+}
+
+pub(crate) fn statement_call_prefix(schema: &str, name: &str, args: &str) -> String {
+    format!("{schema}.{name}({args}")
+}
+
+pub(crate) fn statement_call(schema: &str, name: &str, args: &str) -> String {
+    format!("{}, {STATEMENT})", statement_call_prefix(schema, name, args))
+}
+
+fn settings_read(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices("current_setting('").filter_map(move |(at, open)| {
+        let rest = &text[at + open.len()..];
+        rest.find('\'').map(|end| &rest[..end])
+    })
+}
+
+fn memo_head(fns: &[GenFn], texts: &[String], from: usize) -> String {
+    let calls: Vec<String> = fns.iter().map(|f| format!("{}.{}(", f.schema(), f.name)).collect();
+    let mut reached = vec![false; fns.len()];
+    let mut queue = vec![from];
+    reached[from] = true;
+    while let Some(i) = queue.pop() {
+        let called: Vec<usize> = (0..fns.len()).filter(|&j| !reached[j] && texts[i].contains(&calls[j])).collect();
+        for j in called {
+            reached[j] = true;
+            queue.push(j);
+        }
+    }
+    let names: BTreeSet<&str> =
+        (0..fns.len()).filter(|&i| reached[i]).flat_map(|i| settings_read(&texts[i])).filter(|name| !name.starts_with("demesne.")).collect();
+    let parts: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            let read = format!("coalesce(current_setting({}, true), '')", quote_literal(name));
+            format!("length({read})::text || ':' || {read}")
+        })
+        .collect();
+    if parts.is_empty() { "chr(1)".into() } else { format!("chr(1) || {} || chr(1)", parts.join(" || chr(1) || ")) }
+}
+
+pub(crate) fn memo_heads(mut fns: Vec<GenFn>) -> Vec<GenFn> {
+    let texts: Vec<String> = fns.iter().map(GenFn::create_sql).collect();
+    let heads: Vec<Option<String>> = (0..fns.len()).map(|i| fns[i].body.contains(MEMO_HEAD).then(|| memo_head(&fns, &texts, i))).collect();
+    for (f, head) in fns.iter_mut().zip(heads) {
+        if let Some(head) = head {
+            f.body = f.body.replace(MEMO_HEAD, &head);
+        }
+    }
+    fns
+}
+
+struct MemoArm {
+    access: &'static str,
+    routes: String,
+    admits: String,
+    path: Option<String>,
+}
+
+fn found_on(path: Option<&String>) -> String {
+    match path {
+        Some(path) => format!("IF demesne_ok AND ({path}) THEN\n        RETURN true;\n      END IF;"),
+        None => "IF demesne_ok THEN\n        RETURN true;\n      END IF;".to_string(),
+    }
+}
+
+fn memo_body(setting: Option<&str>, required: &[String], arms: &[MemoArm]) -> String {
+    let required = required.join(" OR ");
+    let mut b = match setting {
+        Some(setting) => memo_preamble(&quote_literal(setting), &required),
+        None => format!(
+            "#variable_conflict use_column\nDECLARE\n  demesne_ok boolean;\n  {ROUTE} record;\nBEGIN\n  IF {required} THEN\n    RETURN NULL;\n  END IF;\n"
+        ),
+    };
+    for arm in arms {
+        match setting {
+            Some(setting) => b.push_str(&memo_arm(&quote_literal(setting), arm)),
+            None => write!(
+                b,
+                "  IF p_access = {access} THEN\n    FOR {ROUTE} IN {routes} LOOP\n      demesne_ok := {admits};\n      {found}\n    END LOOP;\n    RETURN false;\n  END IF;\n",
+                access = quote_literal(arm.access),
+                routes = arm.routes,
+                admits = arm.admits,
+                found = found_on(arm.path.as_ref()),
+            )
+            .expect("fmt::Write for String never fails"),
+        }
+    }
+    b.push_str("  RETURN false;\nEND");
+    b
+}
+
+fn memo_preamble(setting: &str, required: &str) -> String {
+    let slots = quote_literal(&format!("{}_", setting.trim_matches('\'')));
+    let head_setting = quote_literal(&format!("{}_head", setting.trim_matches('\'')));
+    format!(
+        "#variable_conflict use_column
+DECLARE
+  demesne_head text;
+  demesne_dir text;
+  demesne_at integer := 0;
+  demesne_next text;
+  demesne_on boolean := false;
+  demesne_slot_name text;
+  demesne_slot text := '';
+  demesne_entry text;
+  demesne_found integer;
+  demesne_ok boolean;
+  {ROUTE} record;
+BEGIN
+  IF {required} THEN
+    RETURN NULL;
+  END IF;
+  IF p_statement IS NOT NULL THEN
+    demesne_dir := coalesce(current_setting({setting}, true), '');
+    demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
+    IF demesne_at = 0 OR substr(demesne_dir, demesne_at - 1, 1) <> '-' THEN
+      demesne_head := chr(1) || statement_timestamp()::text || {MEMO_HEAD};
+      IF current_setting({head_setting}, true) IS DISTINCT FROM demesne_head OR left(demesne_dir, 1) <> chr(4) THEN
+        demesne_dir := chr(4) || '0';
+        demesne_at := 0;
+        PERFORM set_config({head_setting}, demesne_head, true);
+      END IF;
+      IF demesne_at = 0 THEN
+        demesne_next := substr(demesne_dir, 2, 1);
+        demesne_at := strpos(demesne_dir, chr(5) || demesne_next);
+        IF demesne_at > 0 THEN
+          demesne_dir := left(demesne_dir, demesne_at - 1) || substr(demesne_dir, demesne_at + strpos(substr(demesne_dir, demesne_at), chr(3)));
+        END IF;
+        demesne_dir := overlay(demesne_dir PLACING ((demesne_next::integer + 1) % {MEMO_SLOTS})::text FROM 2 FOR 1) || chr(5) || demesne_next || '+' || chr(2) || p_statement || chr(3);
+        PERFORM set_config({setting}, demesne_dir, true), set_config({slots} || demesne_next, '', true);
+        demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
+      END IF;
+      demesne_on := true;
+      demesne_slot_name := {slots} || substr(demesne_dir, demesne_at - 2, 1);
+      demesne_slot := coalesce(current_setting(demesne_slot_name, true), '');
+    END IF;
+  END IF;
+"
+    )
+}
+
+fn memo_arm(setting: &str, arm: &MemoArm) -> String {
+    format!(
+        "  IF p_access = {access} THEN
+    FOR {ROUTE} IN {routes} LOOP
+      demesne_found := 0;
+      IF demesne_on THEN
+        demesne_entry := chr(4) || {access} || chr(5) || encode(convert_to({ROUTE}.demesne_ancestor::text, 'UTF8'), 'hex') || chr(6);
+        demesne_found := strpos(demesne_slot, demesne_entry);
+      END IF;
+      IF demesne_found > 0 THEN
+        demesne_ok := substr(demesne_slot, demesne_found + length(demesne_entry), 1) = 't';
+        IF left(demesne_slot, 1) <> 'h' THEN
+          demesne_slot := 'h' || demesne_slot;
+          PERFORM set_config(demesne_slot_name, demesne_slot, true);
+        END IF;
+      ELSE
+        demesne_ok := {admits};
+        IF demesne_on AND length(demesne_slot) - length(replace(demesne_slot, chr(4), '')) < {MEMO_ENTRIES} THEN
+          demesne_slot := demesne_slot || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
+          PERFORM set_config(demesne_slot_name, demesne_slot, true);
+        ELSIF demesne_on AND left(demesne_slot, 1) <> 'h' THEN
+          demesne_on := false;
+          demesne_dir := overlay(demesne_dir PLACING '-' FROM demesne_at - 1 FOR 1);
+          PERFORM set_config({setting}, demesne_dir, true), set_config(demesne_slot_name, '', true);
+        END IF;
+      END IF;
+      {found}
+    END LOOP;
+    RETURN false;
+  END IF;
+",
+        access = quote_literal(arm.access),
+        routes = arm.routes,
+        admits = arm.admits,
+        found = found_on(arm.path.as_ref()),
+    )
+}
+
+fn path_col<'p>((obj, r): (&Object, &Relation), path: &'p CompPath, op: &str) -> R<&'p str> {
+    path.col_for(op).ok_or_else(|| format!("object {}: relation {} names no path column for {op}", quote(&obj.name), quote(&r.name)))
 }
 
 pub(crate) fn evaluator_fn(obj: &Object, op: &str) -> String {
@@ -182,27 +370,43 @@ impl<'a> Sql<'a> {
         (obj, r, vc): (&'a Object, &'a Relation, &ViaComposition),
         (level, below): (usize, usize),
         upper: bool,
-    ) -> R<Option<GenFn>> {
+    ) -> R<Vec<GenFn>> {
         let name = self.judged((level < below).then_some(level), upper).composition_fn(obj, r);
         if !defs.claim(&name) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let arms = self.composition_arms(obj, r, vc, virt, level, upper)?;
+        let (arms, memo_arms) = self.composition_arms(obj, r, vc, virt, level, upper)?;
         if arms.is_empty() {
             return Err(format!("object {} composition relation {}: object has no cascadable @rls verb predicate", quote(&obj.name), quote(&r.name)));
         }
         let slot_arg = vc.slot.as_ref().map(|_| Param::typed("p_slot", "text"));
-        Ok(Some(GenFn {
+        let params: Vec<Param> = [Param::id(format!("p_{}_id", obj.name)), Param::typed("p_access", "text")].into_iter().chain(slot_arg).collect();
+        if level < below {
+            return Ok(vec![GenFn { name, params, arm_param: "p_access".into(), arms, strict: true, ..Default::default() }]);
+        }
+        let required: Vec<String> = params.iter().map(|p| format!("{} IS NULL", p.name)).collect();
+        let schema = self.s.definer_schema();
+        let setting = (crate::remembered::plain(schema) && crate::remembered::plain(&name)).then(|| format!("demesne.{schema}.{name}.memo"));
+        let body = memo_body(setting.as_deref(), &required, &memo_arms);
+        Ok(vec![GenFn {
             name,
-            params: [Param::id(format!("p_{}_id", obj.name)), Param::typed("p_access", "text")].into_iter().chain(slot_arg).collect(),
-            arm_param: "p_access".into(),
-            arms,
-            strict: true,
+            params: params.into_iter().chain([Param::typed("p_statement", "text")]).collect(),
+            body,
+            raw_body: true,
+            language: Language::Plpgsql,
             ..Default::default()
-        }))
+        }])
     }
 
-    fn composition_arms(&self, obj: &'a Object, r: &'a Relation, vc: &ViaComposition, virt: &Virtual, level: usize, upper: bool) -> R<Vec<DefinerArm>> {
+    fn composition_arms(
+        &self,
+        obj: &'a Object,
+        r: &'a Relation,
+        vc: &ViaComposition,
+        virt: &Virtual,
+        level: usize,
+        upper: bool,
+    ) -> R<(Vec<DefinerArm>, Vec<MemoArm>)> {
         let follows = vc.path.is_some() && level > 0;
         let judge = self.judged(level.checked_sub(1), upper);
         let base = composition_cut(obj, Cut { upper, positive: CutAt::Never, negative: if follows { CutAt::Keep } else { CutAt::Unknown }, given: None });
@@ -214,31 +418,43 @@ impl<'a> Sql<'a> {
             write!(kind_filter, " AND e.{col}::text = p_slot").expect("fmt::Write for String never fails");
         }
         let possibly = if upper { " IS NOT FALSE" } else { "" };
-        let mut arms = Vec::new();
+        let (mut arms, mut memo_arms) = (Vec::new(), Vec::new());
         for (access, op) in ARMS {
             let never = mapped(obj, op).is_some_and(|pm| !pm.tree.is_nil()) && mapped(&base, op).is_some_and(|pm| pm.tree.is_nil());
             let pred = if never { "false".to_string() } else { judge.op_predicate(&base, op, virt)? };
             if pred.is_empty() {
                 continue;
             }
-            let admits = format!("EXISTS (SELECT 1 FROM {} WHERE {}.{} = e.{} AND ({pred}){possibly})", obj.table, obj.table, obj.pk(), vc.parent_col);
-            let reached = match &vc.path {
-                Some(path) => format!("CASE WHEN {admits} THEN ({}) ELSE false END", self.judged(None, upper).path_sql((obj, r), path, (level, op), virt)?),
+            let admits_of =
+                |ancestor: &str| format!("EXISTS (SELECT 1 FROM {} WHERE {}.{} = {ancestor} AND ({pred}){possibly})", obj.table, obj.table, obj.pk());
+            let admits = admits_of(&format!("e.{}", vc.parent_col));
+            let path_col = vc.path.as_ref().map(|path| path_col((obj, r), path, op)).transpose()?;
+            let path_of = |key: &str| -> R<Option<String>> {
+                match &vc.path {
+                    Some(path) => self.judged(None, upper).path_node((obj, r), &path.along, key, (level, op), virt).map(Some),
+                    None => Ok(None),
+                }
+            };
+            let reached = match path_of(&format!("e.{}::text", path_col.unwrap_or_default()))? {
+                Some(path) => format!("CASE WHEN {admits} THEN ({path}) ELSE false END"),
                 None => admits,
             };
             arms.push(DefinerArm {
                 value: access.into(),
                 body: format!("EXISTS (SELECT 1 FROM {} e WHERE e.{} = p_{}_id{kind_filter} AND {reached})", vc.table, vc.child_col, obj.name),
             });
+            let selected_path = path_col.map(|col| format!(", e.{col}::text AS demesne_path")).unwrap_or_default();
+            memo_arms.push(MemoArm {
+                access,
+                routes: format!(
+                    "SELECT e.{} AS demesne_ancestor{selected_path} FROM {} e WHERE e.{} = p_{}_id{kind_filter}",
+                    vc.parent_col, vc.table, vc.child_col, obj.name
+                ),
+                admits: admits_of(&format!("{ROUTE}.demesne_ancestor")),
+                path: path_of(&format!("{ROUTE}.demesne_path"))?,
+            });
         }
-        Ok(arms)
-    }
-
-    fn path_sql(&self, on: (&'a Object, &'a Relation), path: &CompPath, at: (usize, &str), virt: &Virtual) -> R<String> {
-        let Some(col) = path.col_for(at.1) else {
-            return Err(format!("object {}: relation {} names no path column for {}", quote(&on.0.name), quote(&on.1.name), at.1));
-        };
-        self.path_node(on, &path.along, &format!("e.{col}::text"), at, virt)
+        Ok((arms, memo_arms))
     }
 
     fn path_node(&self, on: (&'a Object, &'a Relation), n: &PermNode, key: &str, at: (usize, &str), virt: &Virtual) -> R<String> {

@@ -498,3 +498,17 @@ fn a_write_term_select_reaches_through_an_admitted_class_is_accepted() {
     assert!(write_only[0].contains("permission note.remove maps delete, and its term `grantee:delete`"), "{write_only:#?}");
     assert_eq!(errors(&note(perms)).len(), 2, "without the clause read admits neither");
 }
+
+#[test]
+fn a_composition_asked_once_a_statement_is_one_term_within_its_read_arm() {
+    let src = note(
+        "  relation part_of: note via composition note_links(child_ref, parent_ref)
+  permission view = owner + part_of @rls maps select
+  permission edit = owner + part_of @rls maps update",
+    );
+    let s = demesne_syntax::parse(&src).expect("the test spec parses");
+    assert_eq!(validate(&s).map_err(|e| e.to_string()), Ok(()), "the write arm, statement token and all, is read as one term within the read arm");
+    let rls = demesne_emit_sql::Sql::new(&s).emit_rls().expect("the policies compile");
+    let edit = rls.policies.iter().find(|p| p.name == "notes_update").expect("an update policy");
+    assert!(edit.using.contains("auth.note_composition_part_of(notes.note_pk, 'write', (SELECT gen_random_uuid()::text))"), "{}", edit.using);
+}

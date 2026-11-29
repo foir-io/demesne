@@ -56,6 +56,7 @@ fn lacks(text: &str, parts: &[&str]) {
 }
 
 const EXCEPT: &str = "demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend') AND";
+const ONCE: &str = "(SELECT gen_random_uuid()::text)";
 
 #[test]
 fn the_terms_display_as_written() {
@@ -79,19 +80,44 @@ fn the_policy_follows_a_composition_that_widens_by_its_lower_bound_and_one_that_
     holds(
         &using,
         &[
-            "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'read', demesne_slot.param))",
-            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'read'))) IS NOT TRUE)",
-            &format!("{EXCEPT} (auth.doc_composition_lent_upper(docs.id, 'read', demesne_slot.param))) IS NOT FALSE)"),
+            &format!("(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'read', demesne_slot.param, {ONCE}))"),
+            &format!("(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'read', {ONCE}))) IS NOT TRUE)"),
+            &format!("{EXCEPT} (auth.doc_composition_lent_upper(docs.id, 'read', demesne_slot.param, {ONCE}))) IS NOT FALSE)"),
         ],
     );
 }
 
-const ALONG: &str = " THEN (NOT EXISTS (SELECT 1 FROM auth.doc_trail_hops_along_trail(";
+const ALONG: &str = "NOT EXISTS (SELECT 1 FROM auth.doc_trail_hops_along_trail(";
 const HOP: &str = "(SELECT CASE WHEN demesne_hop.record IS NULL OR demesne_hop.element IS NULL";
 
+fn between<'a>(text: &'a str, open: &str, close: &str) -> &'a str {
+    let at = text.find(open).unwrap_or_else(|| panic!("no `{open}` in {text}")) + open.len();
+    let end = text[at..].find(close).unwrap_or_else(|| panic!("no `{close}` after `{open}` in {text}"));
+    &text[at..at + end]
+}
+
+struct Judged<'a> {
+    routes: &'a str,
+    ancestor: &'a str,
+    path: &'a str,
+}
+
+fn judged<'a>(defs: &'a [GenFn], name: &str) -> Judged<'a> {
+    let body = &named(defs, name).body;
+    Judged {
+        routes: between(body, "FOR demesne_route IN ", " LOOP"),
+        ancestor: between(body, "      ELSE\n        demesne_ok := ", ";\n        IF demesne_on AND"),
+        path: body.split_once("IF demesne_ok AND (").map_or("", |(_, rest)| between(rest, "", ") THEN\n        RETURN true;")),
+    }
+}
+
 fn own_and_hop<'a>(defs: &'a [GenFn], name: &str) -> (&'a str, &'a str) {
-    let arm = &named(defs, name).arms[0].body;
-    let (own, along) = arm.split_once(ALONG).unwrap_or_else(|| panic!("no path in {arm}"));
+    let (own, along) = if let Some(arm) = named(defs, name).arms.first() {
+        arm.body.split_once(&format!(" THEN ({ALONG}")).unwrap_or_else(|| panic!("no path in {}", arm.body))
+    } else {
+        let parts = judged(defs, name);
+        (parts.ancestor, parts.path)
+    };
     let at = along.find(HOP).unwrap_or_else(|| panic!("no hop judged in {along}"));
     (own, &along[at..])
 }
@@ -99,27 +125,42 @@ fn own_and_hop<'a>(defs: &'a [GenFn], name: &str) -> (&'a str, &'a str) {
 #[test]
 fn a_hop_counts_only_when_every_row_declared_for_its_path_key_holds() {
     let (_, defs) = emitted("  nested 1");
-    let followed = &named(&defs, "doc_composition_lent").arms[0].body;
-    assert!(followed.starts_with("EXISTS (SELECT 1 FROM doc_lends e WHERE e.borrower_id = p_doc_id AND e.field::text = p_slot AND CASE WHEN EXISTS (SELECT 1 FROM docs WHERE docs.id = e.lender_id AND ((estate_id = ESTATE AND"), "{followed}");
+    let followed = judged(&defs, "doc_composition_lent");
+    assert_eq!(
+        followed.routes,
+        "SELECT e.lender_id AS demesne_ancestor, e.trail::text AS demesne_path FROM doc_lends e WHERE e.borrower_id = p_doc_id AND e.field::text = p_slot"
+    );
+    assert!(
+        followed.ancestor.starts_with("EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_route.demesne_ancestor AND ((estate_id = ESTATE AND"),
+        "{}",
+        followed.ancestor
+    );
     holds(
-        followed,
+        followed.path,
         &[&format!(
-            "{ALONG}e.trail::text) AS demesne_slot WHERE (((demesne_slot.kind = 'claim') AND (demesne_slot.rule = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text(HELD::jsonb) e)))) OR ((demesne_slot.kind = 'live') AND ({HOP} OR demesne_hop.slot IS NULL THEN NULL ELSE EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_hop.record AND "
+            "{ALONG}demesne_route.demesne_path) AS demesne_slot WHERE (((demesne_slot.kind = 'claim') AND (demesne_slot.rule = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text(HELD::jsonb) e)))) OR ((demesne_slot.kind = 'live') AND ({HOP} OR demesne_hop.slot IS NULL THEN NULL ELSE EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_hop.record AND "
         )],
     );
     assert!(
-        followed.ends_with(" END FROM (SELECT demesne_slot.doc_id AS record, demesne_slot.rule AS element, demesne_slot.field AS slot) AS demesne_hop)))) IS NOT TRUE)) ELSE false END)"),
-        "{followed}"
+        followed.path.ends_with(
+            " END FROM (SELECT demesne_slot.doc_id AS record, demesne_slot.rule AS element, demesne_slot.field AS slot) AS demesne_hop)))) IS NOT TRUE)"
+        ),
+        "{}",
+        followed.path
     );
     let (own, _) = own_and_hop(&defs, "doc_composition_lent");
     holds(own, &[&format!("{EXCEPT} (auth.doc_composition_lent_0_upper(docs.id, 'read', demesne_slot.param))) IS NOT FALSE)")]);
     lacks(own, &["demesne_slot.kind = 'tree'", "auth.doc_composition_lent(", "auth.doc_composition_under"]);
     let (lowest, _) = own_and_hop(&defs, "doc_composition_lent_0");
     holds(lowest, &["demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend')) IS NOT FALSE)"]);
-    let tree = &named(&defs, "doc_composition_under").arms[0].body;
+    let tree = judged(&defs, "doc_composition_under");
+    assert!(tree.routes.contains("e.seen::text AS demesne_path"), "{}", tree.routes);
     holds(
-        tree,
-        &["doc_trail_hops_along_trail(e.seen::text)", " END FROM (SELECT demesne_slot.doc_id AS record, demesne_slot.rule AS element) AS demesne_hop)"],
+        tree.path,
+        &[
+            "doc_trail_hops_along_trail(demesne_route.demesne_path)",
+            " END FROM (SELECT demesne_slot.doc_id AS record, demesne_slot.rule AS element) AS demesne_hop)",
+        ],
     );
     let rows = named(&defs, "doc_trail_hops_along_trail");
     assert_eq!(rows.returns, "TABLE(doc_id text, field text, kind text, rule text)");
@@ -168,9 +209,9 @@ fn a_hop_is_judged_with_its_own_composition_taken_as_followed_and_the_others_one
     holds(
         &using,
         &[
-            "auth.doc_composition_lent(docs.id, 'read', demesne_slot.param)",
-            "auth.doc_composition_under(docs.id, 'read')",
-            "auth.doc_composition_lent_upper(docs.id, 'read', demesne_slot.param)",
+            &format!("auth.doc_composition_lent(docs.id, 'read', demesne_slot.param, {ONCE})"),
+            &format!("auth.doc_composition_under(docs.id, 'read', {ONCE})"),
+            &format!("auth.doc_composition_lent_upper(docs.id, 'read', demesne_slot.param, {ONCE})"),
         ],
     );
 }
@@ -198,7 +239,7 @@ fn an_upper_bound_counts_what_cannot_be_decided_and_what_lies_deeper_than_the_ne
         ],
     );
     assert!(own.ends_with(" IS NOT FALSE)"), "{own}");
-    assert!(above.ends_with(" AS demesne_hop)))) IS FALSE)) ELSE false END)"), "{above}");
+    assert!(above.ends_with(" AS demesne_hop)))) IS FALSE)"), "{above}");
     lacks(own, &["demesne_slot.kind = 'tree'", "demesne_hop"]);
 }
 
@@ -370,7 +411,7 @@ fn a_composition_under_not_is_followed_by_its_upper_bound_and_a_declared_row_is_
         &using,
         &[
             "(demesne_slot.kind = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text(KINDS::jsonb) e))) AND (auth.doc_shared_keyed(SUB, docs.id, demesne_element.v))",
-            "AND ((auth.doc_composition_under_upper(docs.id, 'read')) IS NOT TRUE)",
+            &format!("AND ((auth.doc_composition_under_upper(docs.id, 'read', {ONCE})) IS NOT TRUE)"),
         ],
     );
     assert_eq!(named(&defs, "rule_slots_declared_by_rule").returns, "TABLE(kind text)");
@@ -378,6 +419,9 @@ fn a_composition_under_not_is_followed_by_its_upper_bound_and_a_declared_row_is_
     assert!(defs.iter().all(|d| d.name != "doc_composition_under"), "only the upper bound is called, so the lower is not emitted");
     let widened = spec("  nested 0", &path(), &format!("({view}) + under"));
     let (_, defs) = compiled(&widened).unwrap_or_else(|e| panic!("{e}\n{widened}"));
-    let never = &named(&defs, "doc_composition_under").arms[0].body;
-    assert!(never.contains("WHERE docs.id = e.above_id AND (false))"), "an own rule that an exception always bars admits nobody:\n{never}");
+    let never = judged(&defs, "doc_composition_under").ancestor;
+    assert_eq!(
+        never, "EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_route.demesne_ancestor AND (false))",
+        "an own rule that an exception always bars admits nobody"
+    );
 }

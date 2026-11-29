@@ -441,7 +441,7 @@ impl Sql<'_> {
             f.table_schema = self.s.table_schema().to_string();
             f.id_type = self.s.id_type().to_string();
         }
-        Ok(order_by_calls(crate::chains::plans_kept(out, &self.chain_fns())))
+        Ok(order_by_calls(crate::chains::memo_heads(crate::chains::plans_kept(out, &self.chain_fns()))))
     }
 
     pub(crate) fn adopter_callable(&self) -> BTreeSet<String> {
@@ -1031,7 +1031,7 @@ impl Sql<'_> {
 
     fn admits_definer(&self, obj: &Object) -> R<Option<GenFn>> {
         let Some(sel) = object_select_policy_perm(obj) else { return Ok(None) };
-        let policy = Sql { definer_body: false, ..*self };
+        let policy = Sql { definer_body: false, ..self.statement_asking() };
         let virt = policy.virtual_levels()?;
         let pred = policy.admission_with_require(obj, sel, self.s.owner_subject(leaf(obj)), &virt)?;
         let setting = quote_literal(self.claims_setting().0);

@@ -1538,15 +1538,40 @@ a permission on one row, declare a `check` (see "Checks" below): it reads the
 stored row and answers what the policy does.
 
 **What a chain costs.** A row its own rule admits is judged inside the policy's
-statement. A row reached through a chain is judged behind a function, because
-the caller cannot read the closure, and the ancestor's whole rule is set up and
-run again for each such row. On Postgres 17, on a development machine, a row
-admitted directly cost about 18 µs, a row admitted through one hop about 85 µs,
-and each further hop judged live 34 to 47 µs more. No answer is kept between
-rows or statements, so a change at any hop counts in the same transaction. Each
-hop is judged inside the chain function's own statement, and the helper
-functions a chain calls are PL/pgSQL, so that their plans are kept. Measure on
-your own data before you put a chain on a list read.
+statement. A row reached through a chain, or through any composition, is judged
+behind a function, because the caller cannot read the closure. That function
+judges each ancestor once a statement. The policy passes it a token,
+`(SELECT gen_random_uuid()::text)`, which Postgres computes once for the
+statement, and the function keeps each ancestor's answer under that token while
+the statement runs. A thousand rows that share one ancestor pay for one
+judgment of its rule. Nothing is kept from one statement to the next, so a
+change at any hop counts in the next statement of the same transaction. A hop
+on a path is still judged for each route, and each hop judged live costs as it
+did. On a development machine, with 3000 rows over three ancestors, a list read
+went from 55 to 24 µs a row and an update from 476 to 155. With every row its
+own ancestor, the cost is what it was: 31 and 503 µs a row before, 30 and 462
+after. The helper functions a chain calls are PL/pgSQL, so that their plans are
+kept. Measure on your own data before you put a chain on a list read.
+
+The answers live in transaction-local settings named after the function:
+`demesne.<definers schema>.<function>.memo` and `.memo_head`, and eight slots,
+`.memo_0` to `.memo_7`. That is a fixed set of names however many statements
+run, which matters because a session never frees a setting's name. Each slot
+holds one token's answers, at most 64. A new token takes the next slot in turn,
+so the eight cover the call sites one statement asks: an update asks its edit
+rule's composition and its read rule's, in its check as well as its filter. A
+token whose first 64 ancestors are never asked twice stops using the memo for
+the rest of its statement. The answers are kept with the exact text of the
+claims, of each `request.<name>` setting the rule reads, and of the statement's
+start time; if any of them changes, even within a statement, the memo starts
+again. Postgres runs the function in no parallel worker, since it is labelled
+PARALLEL UNSAFE, as every function demesne emits is. A definers schema or
+function whose name is not in lower case keeps no memo, since a setting's name
+is folded to lower case and two such names could meet.
+
+The function takes the token as its last argument, `p_statement`. A function
+demesne emits that calls it passes NULL, which judges each call on its own. If
+you call it yourself, pass NULL, or a value no other statement passes.
 
 A helper the policy calls for every row must check that it is asked about the
 caller, and parsing the claims for each call would cost more than the lookup it
