@@ -1,12 +1,12 @@
 use crate::ConditionalExt;
 use crate::SpecExt;
 use crate::analysis::{grant_relation, object_grant_edge, object_select_policy_perm};
-use crate::conditional::admission_names;
+use crate::conditional::{admission_names, in_some_brackets};
 use crate::error::Error;
 use crate::vocab::to_runtime;
 use demesne_gocompat::quote;
 use demesne_runtime as rt;
-use demesne_syntax::{Object, PermNode, RoleStore, Spec, Term};
+use demesne_syntax::{Object, RoleStore, Spec, Term};
 use std::collections::BTreeMap;
 
 fn s(o: Option<&str>) -> rt::Str {
@@ -26,19 +26,7 @@ fn mode_terms(obj: &Object) -> Vec<&Term> {
     if !top.is_empty() {
         return top;
     }
-    obj.perms.iter().flat_map(|pm| in_somes(&pm.tree)).filter(|t| t.mode_col().is_some()).collect()
-}
-
-fn in_somes(n: &PermNode) -> Vec<&Term> {
-    n.leaves()
-        .into_iter()
-        .filter_map(Term::some_scope)
-        .flat_map(|scope| {
-            let mut found = scope.body.leaves();
-            found.extend(in_somes(&scope.body));
-            found
-        })
-        .collect()
+    obj.perms.iter().flat_map(|pm| in_some_brackets(&pm.tree)).filter(|t| t.mode_col().is_some()).collect()
 }
 
 fn pick_role_store<'a>(spec: &'a Spec, rolestore: &str) -> Option<&'a RoleStore> {

@@ -24,6 +24,14 @@ an element with that prefix. A guarded branch that names nobody stays the one
 conditional row it was, and every specification in demesne's own corpus emits
 as it did.
 
+`demesne check` binds the columns a `some` term reads. It looked up the
+columns of the `mode`, `@row`, `@self` and `@within` terms at the top of the
+permissions only, so a misspelled column inside a `some` term's brackets, or
+the `some` term's own array column, passed the check and failed only when the
+policy was applied. Both are now looked up in the live schema as a column at
+the top is; columns inside `every` or `none` brackets are left to the rule
+those brackets already have.
+
 ## v9.3.1
 
 A `mode` term inside a `some` term's brackets names the column `track

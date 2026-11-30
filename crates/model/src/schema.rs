@@ -1,5 +1,6 @@
 use crate::SpecExt;
 use crate::analysis::contains;
+use crate::conditional::in_some_brackets;
 use crate::error::{Error, refuse_any};
 use demesne_gocompat::quote;
 use demesne_syntax::{Closure, ExternalArg, Finding, Grant, Object, Perm, Relation, Repr, RoleStore, Spec, Subject, Term, ViaConditions};
@@ -168,7 +169,7 @@ pub(crate) fn check_object_refs(s: &Spec, b: &mut Binder, o: &Object) {
         if let Some(sc) = &pm.self_check {
             b.req_col(&o.table, sc, &format!("{oc} selfcheck"));
         }
-        for t in pm.tree.leaves() {
+        for t in pm.tree.leaves().into_iter().chain(in_some_brackets(&pm.tree)) {
             if let Some(m) = t.mode_col() {
                 b.req_col(&o.table, m, &format!("{oc} mode term"));
             }
@@ -180,6 +181,9 @@ pub(crate) fn check_object_refs(s: &Spec, b: &mut Binder, o: &Object) {
             }
             if t.builtin() == "within" && !t.within_level().is_empty() {
                 b.req_col(&o.table, &s.scope_col(o, t.within_level()), &format!("{oc} @within term"));
+            }
+            if let Some(scope) = t.some_scope() {
+                b.req_col(&o.table, &scope.col, &format!("{oc} some term"));
             }
         }
     }

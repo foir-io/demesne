@@ -17,6 +17,20 @@ pub fn is_row_leaf(n: &PermNode) -> bool {
     matches!(n, PermNode::Leaf(t) if matches!(t.builtin(), "row" | "element" | "slot" | "clock"))
 }
 
+/// Returns the leaf terms inside each `some` term's brackets in `n`, in the order written; not those inside `every` or
+/// `none` brackets, whose declared rows' fields can share a column's name.
+pub(crate) fn in_some_brackets(n: &PermNode) -> Vec<&Term> {
+    n.leaves()
+        .into_iter()
+        .filter_map(Term::some_scope)
+        .flat_map(|scope| {
+            let mut found = scope.body.leaves();
+            found.extend(in_some_brackets(&scope.body));
+            found
+        })
+        .collect()
+}
+
 /// The name a `some` term binds its element to in the SQL it compiles to.
 pub const ELEMENT: &str = "demesne_element.v";
 
