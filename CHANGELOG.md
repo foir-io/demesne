@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v9.3.0
 
 A chain's ancestor judgment starts only the plan of the branches it reaches.
 Postgres starts every sub-select of a statement when the statement starts,
