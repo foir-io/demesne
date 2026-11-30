@@ -456,7 +456,16 @@ impl Sql<'_> {
         let mut branches = self.rls_subject_branches(obj, virt, obj_leaf, obj_is_global, has_staff, pm.maps());
         let (named, scoped_grant) = self.rls_expr_top_branches(obj, pm, &mut branches)?;
         let block_terms = match tail {
-            Some(tail) => tail.split(*self, |judge: Sql<'_>| judge.node_frags(obj, pm, &pm.tree, &rels, cust_claim))?,
+            Some(tail) => {
+                let arms = match &pm.tree {
+                    PermNode::Or(kids) => compiled_order(kids),
+                    whole => vec![whole],
+                };
+                let render = |judge: Sql<'_>, at: std::ops::Range<usize>| -> R<Vec<String>> {
+                    Ok(arms[at].iter().map(|arm| judge.node_frags(obj, pm, arm, &rels, cust_claim)).collect::<R<Vec<_>>>()?.concat())
+                };
+                tail.split(*self, arms.len(), render)?
+            }
             None => self.node_frags(obj, pm, &pm.tree, &rels, cust_claim)?,
         };
         let containment = self.rls_containment_block(obj, obj_leaf, &branches.inject, pm.maps())?;
@@ -785,9 +794,8 @@ impl Sql<'_> {
                 Some(required) => self.leaf_frags_by_row(required, (obj, pm, t), rels, cust_claim, require),
             },
             PermNode::Or(kids) => {
-                let is_some = |k: &&PermNode| k.term().is_some_and(|t| t.some_scope().is_some());
                 let mut out = Vec::new();
-                for k in kids.iter().filter(|k| !is_some(k)).chain(kids.iter().filter(is_some)) {
+                for k in compiled_order(kids) {
                     out.extend(self.node_frags_mode(obj, pm, k, rels, cust_claim, require)?);
                 }
                 Ok(out)
@@ -1875,6 +1883,11 @@ pub(crate) fn nearest_own_fn(lookup: &str) -> String {
 }
 
 const PASS: &str = "demesne_pass";
+
+pub(crate) fn compiled_order(kids: &[PermNode]) -> Vec<&PermNode> {
+    let is_some = |k: &&PermNode| k.term().is_some_and(|t| t.some_scope().is_some());
+    kids.iter().filter(|k| !is_some(k)).chain(kids.iter().filter(is_some)).collect()
+}
 
 fn barred_beside<'n>(every: &'n PermNode, none: &'n PermNode) -> Option<(&'n demesne_syntax::DeclaredScope, &'n demesne_syntax::DeclaredScope)> {
     let (every, none) = (every.term()?.declared_scope()?, none.term()?.declared_scope()?);

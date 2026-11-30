@@ -39,32 +39,44 @@ fn get<'d>(defs: &'d [GenFn], name: &str) -> &'d GenFn {
 }
 
 #[test]
-fn a_judgment_keeps_the_branches_that_read_only_the_callers_claims_and_calls_its_tail_after_them() {
+fn a_judgment_keeps_its_light_first_arms_and_calls_its_tail_after_them() {
     let defs = definers(&spec("doc", 0, &format!("owner + @claim(\"k0\", \"v0\") + grantee:read + @claim(\"k1\", \"v1\") + {SOME}")));
     let under = get(&defs, "doc_composition_under");
     let judged = read_judgment(under);
-    let (inline, called) = judged.rsplit_once(" OR ").unwrap_or_else(|| panic!("the judgment ends in its tail:\n{judged}"));
+    let (head, called) = judged.rsplit_once(" OR ").unwrap_or_else(|| panic!("the judgment ends in its tail:\n{judged}"));
     assert_eq!(
         called, "auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)))))",
-        "the tail is the last branch, passed the row and the call's own statement"
+        "the tail is the last arm, passed the row's place and the call's own statement"
     );
-    for kept in ["owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub')", "->> 'k0') = 'v0'"] {
-        assert!(inline.contains(kept), "{kept} stays inline:\n{inline}");
-    }
-    for moved in ["doc_acl_grants", "'k1'", "unnest(", "rule_slots"] {
-        assert!(!inline.contains(moved), "{moved} is in the tail, not started where an inline branch admits:\n{inline}");
+    let at = |text: &str| head.find(text).unwrap_or_else(|| panic!("{text} is in the head:\n{head}"));
+    let order = [at("->> 'sub')"), at("->> 'k0') = 'v0'"), at("doc_acl_grants_inside("), at("->> 'k1') = 'v1'")];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "the head keeps the arms in the order they compile:\n{head}");
+    for moved in ["unnest(", "rule_slots"] {
+        assert!(!head.contains(moved), "{moved} is in the tail, not started where a light arm admits:\n{head}");
     }
     assert_eq!(read_judgment(get(&defs, "doc_composition_over")), judged, "two compositions judging the same ancestor rule call one tail");
-    let rest = get(&defs, "doc_view_rest");
     let tail = split::rests_of(&defs).into_iter().next().expect("one tail").tail();
-    let (first, last) = (tail.find("doc_acl_grants").expect("the grant"), tail.find("unnest(").expect("the some"));
-    assert!(tail.starts_with("(auth.doc_acl_grants_inside(") && tail.contains("'k1'") && first < last, "the tail keeps its branches in their order:\n{tail}");
-    assert!(
-        rest.body.contains("doc_acl_grants_inside(") && !rest.body.contains("doc_acl_grants("),
-        "the caller's own claim reaches the copy PUBLIC cannot run"
-    );
+    assert!(tail.starts_with("(EXISTS (SELECT 1 FROM unnest(docs.rules_live)"), "the tail holds the arm too heavy to start on every call:\n{tail}");
+    assert!(!under.body.contains("doc_acl_grants("), "the caller's own claim reaches the copy PUBLIC cannot run");
     let whole = split::whole(&defs, "doc_composition_under");
-    assert!(whole.contains("'v0' OR (auth.doc_acl_grants_inside(") && whole.contains("rule_slots"), "judged whole, the branches stand as written:\n{whole}");
+    assert!(whole.contains("->> 'k1') = 'v1' OR (EXISTS (SELECT 1 FROM unnest("), "judged whole, the arms stand as they compile:\n{whole}");
+}
+
+#[test]
+fn the_head_takes_light_arms_until_they_would_start_more_than_its_budget() {
+    let claims: Vec<String> = (0..30).map(|i| format!("@claim(\"k{i}\", \"v\")")).collect();
+    let defs = definers(&spec("doc", 0, &format!("owner + {} + {SOME}", claims.join(" + "))));
+    let (head, _) = read_judgment(get(&defs, "doc_composition_under")).rsplit_once(" OR ").map(|(h, c)| (h.to_string(), c.to_string())).expect("a tail");
+    assert!(head.contains("->> 'k22')") && !head.contains("->> 'k23')"), "the owner and 23 claims start 24 sub-selects, the head's budget:\n{head}");
+    let tail = split::rests_of(&defs).into_iter().next().expect("one tail").tail();
+    assert!(tail.starts_with("((SELECT current_setting('request.jwt.claims', true)::json ->> 'k23')") && tail.contains("->> 'k29')"), "{tail}");
+    let light = "some r in rules_live prefix \"x.\" (every s in setting rule_slots where role = \"require\" (@slot(kind, \"x\") and shared))";
+    let defs = definers(&spec("doc", 0, &format!("owner + {light} + {SOME}")));
+    let judged = read_judgment(get(&defs, "doc_composition_under"));
+    assert!(
+        judged.contains("starts_with(demesne_element.v, 'x.')") && judged.contains("(SELECT v FROM demesne_read_0)::jsonb"),
+        "a light arm in the head reads a setting it names twice once, as the statement's own read:\n{judged}"
+    );
 }
 
 #[test]
@@ -94,10 +106,10 @@ fn a_tail_runs_as_its_caller_only_inside_the_generated_functions_and_answers_unk
 }
 
 #[test]
-fn a_tail_that_would_start_little_or_a_judgment_with_no_branch_to_keep_stays_whole() {
+fn a_tail_that_would_start_little_or_a_judgment_whose_first_arm_is_heavy_stays_whole() {
     for (why, view) in [
         ("a tail of one helper call", "owner + @claim(\"k0\", \"v0\") + grantee:read + under".to_string()),
-        ("a first branch that already calls a helper", format!("grantee:read + owner + {SOME}")),
+        ("a first arm too heavy to start on every call", format!("({SOME} and @claim(\"k0\", \"v0\")) + owner")),
         ("every branch reads only claims", "owner + @claim(\"k0\", \"v0\") + under".to_string()),
     ] {
         let defs = definers(&spec("doc", 0, &view));
