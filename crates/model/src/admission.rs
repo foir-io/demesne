@@ -2,7 +2,7 @@ use crate::SpecExt;
 use crate::analysis::{Rels, grant_selector, rels_of};
 use crate::conditional::{accessor_tree_op, is_row_leaf, mode_row_sql, narrowing_accessor_leaf, not_kid, row_term_sql, some_row_sql, without_slot_tests};
 use demesne_runtime::quote_literal;
-use demesne_syntax::{Object, PermNode, Quantifier, Relation, Repr, SomeScope, Term, ViaColumn};
+use demesne_syntax::{Builtin, Object, PermNode, Quantifier, Relation, Repr, SomeScope, Term, TermKind, ViaColumn};
 
 /// The value a claim must have for a conditional row to admit a caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,16 +158,17 @@ pub trait ConditionalExt: SpecExt {
     /// Each branch of its brackets that is a relation naming principals (a column, a grant, a group, or a closure no
     /// claim confines), alone or with conditions on the request, the row or its mode beside it, or a condition on the
     /// request or the row's mode alone, is named on the rows whose column holds an element the term binds by its
-    /// prefix, and its conditions are listed as conditional rows on those rows. An `every` over declared rows is named
-    /// through its body, its `@slot` tests set aside, and a `none` beside it bars no one the listing names. Any other
-    /// branch stays as one conditional row admitting every caller on a row whose column holds an element. Nothing
-    /// named carries the `held` claim, the declared rows' tests or a `none`'s bars, which `<table>_admits` decides, so
-    /// the listing may name more callers than the policy admits, never fewer.
+    /// prefix, and its conditions are listed as conditional rows on those rows. A branch one `@element prefix` test guards
+    /// is named as a `some` term with that prefix would be, when the listing names principals through it. An `every` over
+    /// declared rows is named through its body, its `@slot` tests set aside, and a `none` beside it bars no one the
+    /// listing names. Any other branch stays as one conditional row admitting every caller on a row whose column holds an
+    /// element. Nothing named carries the `held` claim, the declared rows' tests or a `none`'s bars, which
+    /// `<table>_admits` decides, so the listing may name more callers than the policy admits, never fewer.
     fn some_listing<'a>(&self, t: &'a Term, rels: &Rels) -> Option<SomeListing<'a>> {
         let scope = t.some_scope()?;
-        let pruned = listed_part(self, &scope.body, rels);
+        let pruned = listed_part_in(self, &scope.body, rels, Some(scope));
         let body = pruned.body?;
-        names_principals(&body, &|n| self.listed_relation(n, rels)).then_some(SomeListing { scope, body, rest: pruned.rest })
+        names_principals(&body, &|n| names_listed(self, n, rels)).then_some(SomeListing { scope, body, rest: pruned.rest })
     }
 
     /// Returns the scope of a `some` term a reader listing names principals through.
@@ -289,22 +290,48 @@ fn app_scope_exclusions(t: &Term, rels: &Rels) -> String {
 
 /// Returns the part of `n` a reader listing names through, and whether any of it is left out.
 fn listed_part<S: ConditionalExt + ?Sized>(s: &S, n: &PermNode, rels: &Rels) -> Listed {
+    listed_part_in(s, n, rels, None)
+}
+
+/// Returns the part of `n` a reader listing names through, inside the brackets of `within` when it is a `some` term's.
+fn listed_part_in<S: ConditionalExt + ?Sized>(s: &S, n: &PermNode, rels: &Rels, within: Option<&SomeScope>) -> Listed {
     match n {
         PermNode::Or(kids) => {
-            let parts: Vec<Listed> = kids.iter().map(|k| listed_part(s, k, rels)).collect();
+            let parts: Vec<Listed> = kids.iter().map(|k| listed_part_in(s, k, rels, within)).collect();
             let rest = parts.iter().any(|p| p.rest || p.body.is_none());
             let kept: Vec<PermNode> = parts.into_iter().filter_map(|p| p.body).collect();
             Listed { body: joined(kept, PermNode::Or), rest }
         }
         PermNode::Leaf(t) if let Some(scope) = t.declared_scope() => match scope.quantifier {
-            Quantifier::Every => without_slot_tests(&scope.body).map_or(Listed { body: None, rest: true }, |body| listed_part(s, &body, rels)),
+            Quantifier::Every => without_slot_tests(&scope.body).map_or(Listed { body: None, rest: true }, |body| listed_part_in(s, &body, rels, within)),
             Quantifier::None => Listed { body: None, rest: true },
         },
         PermNode::Leaf(_) if s.listed_relation(n, rels) => Listed { body: Some(n.clone()), rest: false },
         PermNode::Leaf(_) if listed_condition(n) && !is_row_leaf(n) => Listed { body: Some(n.clone()), rest: false },
-        PermNode::And(kids) => listed_conjunction(s, kids, rels),
+        PermNode::And(kids) => match within.and_then(|scope| guarded_some(s, scope, kids, rels)) {
+            Some(nested) => Listed { body: Some(PermNode::Leaf(nested)), rest: false },
+            None => listed_conjunction(s, kids, rels),
+        },
         _ => Listed { body: None, rest: true },
     }
+}
+
+/// Returns a conjunction guarded by one `@element prefix` test as the `some` term it amounts to, binding only the
+/// elements with that prefix to the rest of the conjunction, when the listing names principals through that rest.
+fn guarded_some<S: ConditionalExt + ?Sized>(s: &S, scope: &SomeScope, kids: &[PermNode], rels: &Rels) -> Option<Term> {
+    let guards: Vec<&Term> = kids.iter().filter_map(PermNode::term).filter(|t| t.element_prefix().is_some()).collect();
+    let [guard] = guards.as_slice() else { return None };
+    let rest: Vec<PermNode> = kids.iter().filter(|k| k.term().is_none_or(|t| t.element_prefix().is_none())).cloned().collect();
+    let mut narrowed = scope.clone();
+    narrowed.prefix = guard.element_prefix().map(str::to_string);
+    narrowed.body = joined(rest, PermNode::And)?;
+    let listed = listed_part_in(s, &narrowed.body, rels, Some(&narrowed)).body?;
+    names_principals(&listed, &|n| names_listed(s, n, rels)).then(|| Term { kind: TermKind::Builtin(Builtin::Some(Box::new(narrowed))), pos: guard.pos })
+}
+
+/// Whether the listing names principals through `n`: a relation it names, or a `some` it lists.
+fn names_listed<S: ConditionalExt + ?Sized>(s: &S, n: &PermNode, rels: &Rels) -> bool {
+    s.listed_relation(n, rels) || matches!(n, PermNode::Leaf(t) if s.some_listing(t, rels).is_some())
 }
 
 /// Returns the part of a conjunction a reader listing names through: every conjunct a relation, a condition, an
