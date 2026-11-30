@@ -1,5 +1,62 @@
 # Changelog
 
+## Unreleased
+
+A chain's ancestor judgment starts only the plan of the branches it reaches.
+Postgres starts every sub-select of a statement when the statement starts,
+reached or not, so a rule that admits by ownership first and asks two hundred
+sub-selects after it paid to start all of them on every call that ownership
+answered. The judgment now keeps inline its first branches that read nothing but
+the caller's claims and the row, in the order they compile, and ends in a call to
+a new function, `<object>_<verb>_rest` (`_upper_rest` for an upper bound,
+`_rest_2` onwards for another cut of the same rule), which judges the remaining
+branches on the row it is passed. SQL's own `OR` evaluates the call only where
+the inline branches do not admit and keeps its unknown answer, so every answer
+and every error is the judgment's. The function is STABLE, runs as its caller,
+is not STRICT, and EXECUTE on it is revoked from PUBLIC and the policy role:
+only the chain's function, running as the definers' owner, calls it, so a caller
+learns nothing from it. Chains that judge the same branches share one. A tail of
+fewer than five sub-selects stays inline, since a call that reaches it pays
+about 2.5 µs, so every specification in the corpus emits as 9.2.1 did. The
+policies, and the level below the one a policy calls, are unchanged.
+
+An `every` and the `none` beside it that read the same rows by one column with
+the same brackets are judged in one statement that names the brackets once,
+required rows first and excepted rows after, so the pair answers and raises as
+before. A term the two sides judge by different bounds, a composition among
+them, is asked of each row by its own side. `every <name> in <rows> where
+<column> = "<a>" [nonempty] and none where <column> = "<b>" ( … )` writes such a
+pair once; it is the pair wherever the pair is read.
+
+`@element held <claim>` holds where the element a `some` has bound is one of the
+claim's JSON array, and a `not`, `and` or `+` made only of tests of the element,
+the declared row or the row narrows the term it is joined to by `and`, so one
+arm can ask the held list of some elements and not of others. Written alone it
+would admit by itself and is refused.
+
+Measured on a development machine over 3000 rows a cell, 9.2.1 against this
+release, median of seven interleaved runs, µs a row, with the claims at 340
+characters and the settings at 2,705, on a rule that admits by ownership first:
+with an element's slots after it, a row whose ancestor admits by ownership 25.6
+and 19.5, and one whose every branch is reached 74.2 and 76.6; with 40 and 160
+`@claim` terms between them, which stay inline, 46.8 and 40.8, 175.6 and 178.5,
+114.2 and 107.5, 489.1 and 494.5; with 8 and 32 further `some` terms after it,
+64.2 and 20.0, 113.6 and 115.7, 187.5 and 20.8, 239.7 and 240.4; with required
+and excepted rows over one set of brackets, 28.5 and 19.7, 79.7 and 81.4.
+
+`tail_pg` installs the chains as emitted and with each tail inlined back into
+its judgment and every read where named, and compares each answer and each
+error over sixteen settings, among them a claim the inline branches test with
+another value while the tail's is unknown, for the policy's read and change and
+for every chain function called directly, upper bounds among them; it checks
+that a tail runs as its caller, is not STRICT and grants EXECUTE to neither
+PUBLIC nor the policy role, and that calling one directly on a made-up row is
+refused. `fold_pg` compares one arm that tests the element and reads required
+and excepted rows together with an arm per element prefix written the 9.2.1 way,
+for reads, point reads and the chain's lower and upper functions through a
+path's hops, over twelve settings. `tail` and `fold` check the emitted shapes,
+where a judgment is and is not split or a pair fused, and the refusals.
+
 ## v9.2.1
 
 Within each of its judgments, a chain's function reads a `request.<name>`
