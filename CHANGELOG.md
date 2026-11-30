@@ -6,8 +6,9 @@ A chain's ancestor judgment starts only the plan of the branches it reaches.
 Postgres starts every sub-select of a statement when the statement starts,
 reached or not, so a rule that admits by ownership first and asks two hundred
 sub-selects after it paid to start all of them on every call that ownership
-answered. The judgment now keeps inline its first branches that read nothing but
-the caller's claims and the row, in the order they compile, and ends in a call to
+answered. The judgment now keeps, in the order the rule compiles, its first arms that
+each start at most eight sub-selects, until they would start more than 24 in
+all, and ends in a call to
 a new function, `<object>_<verb>_rest` (`_upper_rest` for an upper bound,
 `_rest_2` onwards for another cut of the same rule), which is passed the row's
 `tableoid` and `ctid`, reads that row again under the caller's snapshot and
@@ -15,8 +16,8 @@ judges the remaining branches there. It is passed the row's place rather than
 the row because Postgres builds a whole-row value by detoasting every column,
 which a wide row made each call pay for; `tableoid` keeps apart partitions and
 inheritance children that hold rows at the same place. SQL's own `OR` evaluates the call only where
-the inline branches do not admit and keeps its unknown answer, so every answer
-and every error is the judgment's. The function is STABLE, runs as its caller,
+the arms before it do not admit and keeps its unknown answer, and the arms keep
+their order, so every answer and every error is the judgment's. The function is STABLE, runs as its caller,
 is not STRICT, and EXECUTE on it is revoked from PUBLIC and the policy role:
 only the chain's function, running as the definers' owner, calls it, so a caller
 learns nothing from it. Chains that judge the same branches share one. A tail of
@@ -51,7 +52,7 @@ and excepted rows over one set of brackets, 28.5 and 19.7, 79.7 and 81.4.
 
 `tail_pg` installs the chains as emitted and with each tail inlined back into
 its judgment and every read where named, and compares each answer and each
-error over sixteen settings, among them a claim the inline branches test with
+error over sixteen settings, among them a claim the head tests with
 another value while the tail's is unknown, for the policy's read and change and
 for every chain function called directly, upper bounds among them; it checks
 that a tail runs as its caller, is not STRICT and grants EXECUTE to neither

@@ -1691,28 +1691,36 @@ rule that admits on its first branch never parses a setting its later branches
 ask. The claims' own fields are read inline as before, and the policies are
 unchanged.
 
-A judgment that admits on an early branch starts only the plan of the branches
-before it. Postgres starts every sub-select of a statement when the statement
-starts, whether a row reaches it or not, about half a microsecond each, so a
-rule with a few cheap branches first and two hundred sub-selects after them
-paid for all of them on every call, even where ownership admitted at once. A
-chain's ancestor judgment now keeps inline its first branches that read nothing
-but the caller's claims and the row, such as ownership and `@claim` terms, in
-the order they compile, and ends in a call to `<object>_<verb>_rest`
-(`_upper_rest` for the upper bound, `_rest_2` onwards for another set of
-branches the same rule cuts to), which reads that row again by its table and place and judges the rest there:
+A judgment that admits on an early arm starts only the plan of the arms before
+it. Postgres starts every sub-select of a statement when the statement starts,
+whether a row reaches it or not, about half a microsecond each, so a rule with a
+few cheap arms first and two hundred sub-selects after them paid for all of them
+on every call, even where ownership admitted at once. A chain's ancestor
+judgment now keeps, in the order the rule compiles, its first arms that each
+start at most eight sub-selects, until they would start more than 24 in all:
+ownership, `@claim` terms, a grant, a light `some`. It ends in a call to
+`<object>_<verb>_rest` (`_upper_rest` for the upper bound, `_rest_2` onwards for
+another set of arms the same rule cuts to), which reads the row again by its
+table and place and judges the remaining arms there:
 `… OR auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)`. It is passed
 the row's place rather than the row, since Postgres builds a whole-row value by
-detoasting every column, and a wide row made every call pay for that. SQL's own `OR` evaluates the
-call only where the branches before it do not admit, and keeps its unknown
-answer, so the judgment answers and raises as it did whole. The function is
-STABLE, runs as its caller, is not STRICT, and EXECUTE on it is revoked: only
-the chain's function, which runs as the definers' owner, calls it. Every chain
-that judges the same branches calls the one function, and a chain's memo head
-counts the settings it reads. A tail of fewer than five sub-selects stays
-inline, since a call that reaches the tail pays about two and a half
-microseconds for it, and the level below the one a policy calls is judged
-whole.
+detoasting every column, and a wide row made every call pay for that. SQL's own
+`OR` evaluates the call only where the arms before it do not admit, and keeps
+its unknown answer; the arms keep their order, so the judgment answers and
+raises as it did whole. The function is STABLE, runs as its caller, is not
+STRICT, and EXECUTE on it is revoked: only the chain's function, which runs as
+the definers' owner, calls it. Every chain that judges the same arms calls the
+one function, and a chain's memo head counts the settings it reads. A tail of
+fewer than five sub-selects stays inline, since a call that reaches the tail
+pays a few microseconds for it, and the level below the one a policy calls is
+judged whole.
+
+Write first the arm most callers are admitted by, and know the order a rule
+compiles in: at each `+`, the terms that are not a bare `some` come first and
+the bare `some` terms after them, each group in the order written, and a
+parenthesized group counts as one term that is not a bare `some`. So
+`owner + (some … + some …) + some r in … ( … )` compiles the parenthesized pair
+before the last `some`, whatever their order in the text.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it
