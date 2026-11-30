@@ -1,3 +1,6 @@
+mod hoisted;
+mod split;
+
 use demesne_emit_sql::{GenFn, Sql};
 use demesne_model::{ConditionalExt, SpecExt};
 
@@ -126,7 +129,7 @@ fn a_keyed_edge_matches_the_row_column_it_names_in_place_of_the_key() {
 #[test]
 fn the_composition_definer_keeps_the_some_and_drops_only_the_composition_inside_it() {
     let defs = definers(&view("owner + some r in rules_live ((@element prefix \"t.\" and parent) + (@element prefix \"e.\" and named))"));
-    let cascade = defs.iter().find(|d| d.name == "doc_composition_parent").expect("the composition definer").create_sql();
+    let cascade = split::whole(&defs, "doc_composition_parent");
     assert!(
         cascade.contains("EXISTS (SELECT 1 FROM unnest(") && cascade.contains("doc_named_keyed("),
         "the ancestor still admits by its keyed edge:\n{cascade}"
@@ -136,7 +139,7 @@ fn the_composition_definer_keeps_the_some_and_drops_only_the_composition_inside_
         "the composition branch is pruned from the ancestor's own predicate:\n{cascade}"
     );
     let only_tree = definers(&view("owner + some r in rules_live (@element prefix \"t.\" and parent)"));
-    let cascade = only_tree.iter().find(|d| d.name == "doc_composition_parent").expect("the composition definer").create_sql();
+    let cascade = split::whole(&only_tree, "doc_composition_parent");
     assert!(!cascade.contains("unnest("), "a some left with nothing inside is dropped whole:\n{cascade}");
 }
 

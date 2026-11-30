@@ -17,6 +17,7 @@ mod manifest;
 mod remembered;
 mod rls;
 mod supabase;
+mod tail;
 mod undecided;
 mod write_reach;
 
@@ -50,6 +51,8 @@ pub struct Sql<'a> {
     borrow: Borrow,
     asks: Asks,
     hoist: Option<&'a hoist::Hoist>,
+    tail: Option<&'a tail::Tail>,
+    required_row: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +98,8 @@ impl<'a> Sql<'a> {
             borrow: Borrow::ByDefiner,
             asks: Asks::PerCall,
             hoist: None,
+            tail: None,
+            required_row: None,
         }
     }
 
@@ -111,6 +116,21 @@ impl<'a> Sql<'a> {
         'a: 'h,
     {
         Sql { hoist: Some(hoist), ..*self }
+    }
+
+    pub(crate) fn unhoisted(&self) -> Self {
+        Sql { hoist: None, ..*self }
+    }
+
+    pub(crate) fn splitting<'t>(&self, tail: &'t tail::Tail) -> Sql<'t>
+    where
+        'a: 't,
+    {
+        Sql { tail: Some(tail), ..*self }
+    }
+
+    pub(crate) fn whole(&self) -> Self {
+        Sql { tail: None, ..*self }
     }
 
     fn taken(&self, read: String, ty: &str) -> String {

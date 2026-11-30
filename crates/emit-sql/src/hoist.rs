@@ -40,7 +40,17 @@ impl Hoist {
         }
     }
 
-    pub(crate) fn once_a_statement<E>(&self, mut render: impl FnMut() -> Result<String, E>) -> Result<String, E> {
+    pub(crate) fn once_a_statement<E>(&self, render: impl FnMut() -> Result<String, E>) -> Result<String, E> {
+        let (with, text) = self.kept_once(render)?;
+        Ok(if with.is_empty() { text } else { format!("(WITH {with} SELECT {text})") })
+    }
+
+    pub(crate) fn once_a_query<E>(&self, render: impl FnMut() -> Result<String, E>) -> Result<String, E> {
+        let (with, text) = self.kept_once(render)?;
+        Ok(if with.is_empty() { format!("(SELECT {text})") } else { format!("(WITH {with} SELECT {text})") })
+    }
+
+    fn kept_once<E>(&self, mut render: impl FnMut() -> Result<String, E>) -> Result<(String, String), E> {
         *self.statement.lock().expect("the statement's reads lock poisoned") = Statement::default();
         render()?;
         let mut st = self.statement.lock().expect("the statement's reads lock poisoned");
@@ -53,7 +63,7 @@ impl Hoist {
             let sep = if with.is_empty() { "" } else { ", " };
             write!(with, "{sep}{READ}_{i} AS MATERIALIZED (SELECT {} AS v)", st.reads[*i].sql).expect("fmt::Write for String never fails");
         }
-        Ok(if with.is_empty() { text } else { format!("(WITH {with} SELECT {text})") })
+        Ok((with, text))
     }
 }
 
@@ -81,5 +91,7 @@ mod tests {
         );
         let alone = hoist.once_a_statement(|| -> Result<String, ()> { Ok(format!("{} -> k", hoist.read(SLOTS.into(), "jsonb"))) }).expect("renders");
         assert_eq!(alone, format!("{SLOTS} -> k"), "each statement counts afresh, and a read it names once stays inline");
+        let query = hoist.once_a_query(|| -> Result<String, ()> { Ok(format!("{} -> k FROM t", hoist.read(SLOTS.into(), "jsonb"))) }).expect("renders");
+        assert_eq!(query, format!("(SELECT {SLOTS} -> k FROM t)"), "a query that keeps no read is still a query");
     }
 }

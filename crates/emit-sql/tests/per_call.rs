@@ -57,8 +57,8 @@ fn a_borrowed_permission_parses_the_claims_once_a_call_and_reads_its_declared_ro
     assert!(!f.contains("rule_slots_declared_by_rule_id("), "the definer reads the declared rows itself:\n{f}");
     assert_eq!(
         f.matches("FROM rule_slots WHERE rule_slots.rule_id = demesne_element.v::text").count(),
-        3,
-        "the whole query reads the require rows twice and the except rows once, and the pruned one none:\n{f}"
+        2,
+        "the whole query counts the require rows and passes over require and except rows once, and the pruned one reads none:\n{f}"
     );
 }
 

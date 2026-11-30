@@ -1289,6 +1289,23 @@ order, and each narrows.
 Inside the brackets:
 
 - `@element prefix "<text>"` tests the bound element.
+- `@element held <claim>` is true when the bound element is one of the claim's
+  JSON array, as `held` after the column is, but only where the term asks it.
+  One arm can then ask the held list of some elements and not of others:
+
+  ```demesne
+  permission view = some r in rules_live prefix "read." (
+        (not (@element prefix "read.h." + @element prefix "read.k.") + @element held rules_held)
+    and every s in setting rule_slots where role = "require" nonempty ( … )
+  ) @rls maps select
+  ```
+
+  asks `rules_held` of the elements that start `read.h.` or `read.k.` alone.
+  A test of the element, of the declared row or of the row narrows the term it
+  is joined to by `and`, and so does a `not`, `and` or `+` made only of such
+  tests and `via conditions` relations, so stored conditions too can be asked
+  of some elements alone: `(not (@element prefix "read.t.") + terms) and …`.
+  Written alone, or joined by `+`, it would admit by itself, and it is refused.
 - A **keyed edge**, `via edge <table>(<principal>, <object>) key <column>`,
   matches rows of the table whose key column equals the bound element. `on
   <row column>` matches the object against that column and not the row's key,
@@ -1353,6 +1370,34 @@ cost estimates, which can run a `none` whose brackets are dear before an
 `every` that refuses for less. A scope's answer is always true or false, so
 the order changes no answer. Write the scope that refuses most often, or most
 cheaply, first. Other terms beside them stay conjuncts of their own.
+
+#### Required and excepted rows in one pass
+
+An `every` and a `none` that read the same rows by one column, with the same
+brackets, are written once:
+
+```demesne
+every s in setting rule_slots where role = "require" nonempty and none where role = "except" (
+    (@slot(kind, "share") and shared) + (@slot(kind, "grant") and granted:read) )
+```
+
+means `every s in setting rule_slots where role = "require" nonempty ( … ) and
+none s in setting rule_slots where role = "except" ( … )` with the same
+brackets, and is that pair everywhere a pair is read: in checks, listings and
+messages. `and none where` follows an `every` that has a `where`, names the same
+column and another value.
+
+Wherever such a pair stands, written either way, demesne judges both in one
+statement that names the brackets once: it passes over the required rows and
+then the excepted ones, and fails on a required row whose brackets are not true
+or an excepted row whose brackets are not false. Required rows are read first,
+as the pair reads them, so it answers and raises where the pair would. A term
+the two sides judge differently, such as a composition, which a `none` asks for
+its upper bound, is asked of each row by its own side:
+`CASE WHEN demesne_slot.role = 'require' THEN <its lower bound> ELSE <its upper bound> END`.
+Brackets written otherwise on the two sides, or rows read otherwise, are judged
+as two scopes. At an ancestor, a composition's judgment cuts the two sides'
+brackets differently, so there the pair is two scopes too.
 
 #### Declared rows from a setting
 
@@ -1645,6 +1690,37 @@ reads nothing it would not have read before, raises only where it did, and a
 rule that admits on its first branch never parses a setting its later branches
 ask. The claims' own fields are read inline as before, and the policies are
 unchanged.
+
+A judgment that admits on an early arm starts only the plan of the arms before
+it. Postgres starts every sub-select of a statement when the statement starts,
+whether a row reaches it or not, about half a microsecond each, so a rule with a
+few cheap arms first and two hundred sub-selects after them paid for all of them
+on every call, even where ownership admitted at once. A chain's ancestor
+judgment now keeps, in the order the rule compiles, its first arms that each
+start at most eight sub-selects, until they would start more than 24 in all:
+ownership, `@claim` terms, a grant, a light `some`. It ends in a call to
+`<object>_<verb>_rest` (`_upper_rest` for the upper bound, `_rest_2` onwards for
+another set of arms the same rule cuts to), which reads the row again by its
+table and place and judges the remaining arms there:
+`… OR auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)`. It is passed
+the row's place rather than the row, since Postgres builds a whole-row value by
+detoasting every column, and a wide row made every call pay for that. SQL's own
+`OR` evaluates the call only where the arms before it do not admit, and keeps
+its unknown answer; the arms keep their order, so the judgment answers and
+raises as it did whole. The function is STABLE, runs as its caller, is not
+STRICT, and EXECUTE on it is revoked: only the chain's function, which runs as
+the definers' owner, calls it. Every chain that judges the same arms calls the
+one function, and a chain's memo head counts the settings it reads. A tail of
+fewer than five sub-selects stays inline, since a call that reaches the tail
+pays a few microseconds for it, and the level below the one a policy calls is
+judged whole.
+
+Write first the arm most callers are admitted by, and know the order a rule
+compiles in: at each `+`, the terms that are not a bare `some` come first and
+the bare `some` terms after them, each group in the order written, and a
+parenthesized group counts as one term that is not a bare `some`. So
+`owner + (some … + some …) + some r in … ( … )` compiles the parenthesized pair
+before the last `some`, whatever their order in the text.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it

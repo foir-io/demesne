@@ -1,0 +1,162 @@
+mod hoisted;
+mod split;
+
+use demesne_emit_sql::{Execute, GenFn, Language, ParamKind, Security, Sql};
+
+const HOPS: &str = "(every h in route_hops(route) ((@slot(kind, \"claim\") and @slot(rule held rules_held)) + (@slot(kind, \"live\") and @holds_at(doc_id, rule for select))))";
+const SOME: &str = "some r in rules_live prefix \"read.\" held rules_held (every s in setting rule_slots where role = \"require\" nonempty ((@slot(kind, \"edge\") and shared) + (@slot(kind, \"tree\") and under) + (@slot(kind, \"up\") and over)))";
+
+fn spec(object: &str, nested: usize, view: &str) -> String {
+    let path = format!(" path route along {HOPS}");
+    let (nested, path) = if view.contains("some ") { (format!("  nested {nested}\n"), path.as_str()) } else { (String::new(), "") };
+    format!(
+        "definers schema \"auth\"\ntables schema \"rows\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none; binds owner }}\nobject {object} {{\n  table docs\n  scoped estate\n{nested}  relation owner: member via owner_id\n  relation grantee: member via grant doc_acl(doc_id, principal_kind, principal_id, access)\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\"{path}\n  relation over: member via composition doc_routes(below_id, above_id) where chain = \"over\"{path}\n  permission view = {view} @rls maps select\n}}\n"
+    )
+}
+
+fn definers(src: &str) -> Vec<GenFn> {
+    let s = demesne_syntax::parse(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    demesne_emit_sql::validate(&s).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    Sql::new(&s).emit_definers().expect("the definers compile")
+}
+
+fn read_judgment(f: &GenFn) -> String {
+    let arm = f.body.split_once("IF p_access = 'read' THEN").map_or("", |(_, arm)| arm);
+    let judged = arm.split_once("demesne_ok := EXISTS").or_else(|| arm.split_once("demesne_ok := (WITH")).map_or("", |(_, j)| j);
+    judged.split_once(";\n").map_or("", |(j, _)| j).to_string()
+}
+
+fn rests(defs: &[GenFn]) -> Vec<&GenFn> {
+    defs.iter().filter(|f| f.name.contains("_rest")).collect()
+}
+
+fn get<'d>(defs: &'d [GenFn], name: &str) -> &'d GenFn {
+    let named = || defs.iter().filter(|f| f.name == name);
+    named()
+        .find(|f| f.params.iter().any(|p| p.name == "p_statement"))
+        .or_else(|| named().next())
+        .unwrap_or_else(|| panic!("no {name} among {:?}", defs.iter().map(|f| &f.name).collect::<Vec<_>>()))
+}
+
+#[test]
+fn a_judgment_keeps_its_light_first_arms_and_calls_its_tail_after_them() {
+    let defs = definers(&spec("doc", 0, &format!("owner + @claim(\"k0\", \"v0\") + grantee:read + @claim(\"k1\", \"v1\") + {SOME}")));
+    let under = get(&defs, "doc_composition_under");
+    let judged = read_judgment(under);
+    let (head, called) = judged.rsplit_once(" OR ").unwrap_or_else(|| panic!("the judgment ends in its tail:\n{judged}"));
+    assert_eq!(
+        called, "auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)))))",
+        "the tail is the last arm, passed the row's place and the call's own statement"
+    );
+    let at = |text: &str| head.find(text).unwrap_or_else(|| panic!("{text} is in the head:\n{head}"));
+    let order = [at("->> 'sub')"), at("->> 'k0') = 'v0'"), at("doc_acl_grants_inside("), at("->> 'k1') = 'v1'")];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "the head keeps the arms in the order they compile:\n{head}");
+    for moved in ["unnest(", "rule_slots"] {
+        assert!(!head.contains(moved), "{moved} is in the tail, not started where a light arm admits:\n{head}");
+    }
+    assert_eq!(read_judgment(get(&defs, "doc_composition_over")), judged, "two compositions judging the same ancestor rule call one tail");
+    let tail = split::rests_of(&defs).into_iter().next().expect("one tail").tail();
+    assert!(tail.starts_with("(EXISTS (SELECT 1 FROM unnest(docs.rules_live)"), "the tail holds the arm too heavy to start on every call:\n{tail}");
+    assert!(!under.body.contains("doc_acl_grants("), "the caller's own claim reaches the copy PUBLIC cannot run");
+    let whole = split::whole(&defs, "doc_composition_under");
+    assert!(whole.contains("->> 'k1') = 'v1' OR (EXISTS (SELECT 1 FROM unnest("), "judged whole, the arms stand as they compile:\n{whole}");
+}
+
+#[test]
+fn the_head_takes_light_arms_until_they_would_start_more_than_its_budget() {
+    let claims: Vec<String> = (0..30).map(|i| format!("@claim(\"k{i}\", \"v\")")).collect();
+    let defs = definers(&spec("doc", 0, &format!("owner + {} + {SOME}", claims.join(" + "))));
+    let (head, _) = read_judgment(get(&defs, "doc_composition_under")).rsplit_once(" OR ").map(|(h, c)| (h.to_string(), c.to_string())).expect("a tail");
+    assert!(head.contains("->> 'k22')") && !head.contains("->> 'k23')"), "the owner and 23 claims start 24 sub-selects, the head's budget:\n{head}");
+    let tail = split::rests_of(&defs).into_iter().next().expect("one tail").tail();
+    assert!(tail.starts_with("((SELECT current_setting('request.jwt.claims', true)::json ->> 'k23')") && tail.contains("->> 'k29')"), "{tail}");
+    let light = "some r in rules_live prefix \"x.\" (every s in setting rule_slots where role = \"require\" (@slot(kind, \"x\") and shared))";
+    let defs = definers(&spec("doc", 0, &format!("owner + {light} + {SOME}")));
+    let judged = read_judgment(get(&defs, "doc_composition_under"));
+    assert!(
+        judged.contains("starts_with(demesne_element.v, 'x.')") && judged.contains("(SELECT v FROM demesne_read_0)::jsonb"),
+        "a light arm in the head reads a setting it names twice once, as the statement's own read:\n{judged}"
+    );
+}
+
+#[test]
+fn a_tail_runs_as_its_caller_only_inside_the_generated_functions_and_answers_unknown_as_unknown() {
+    let src = spec("doc", 0, &format!("owner + {SOME}"));
+    let defs = definers(&src);
+    let rest = get(&defs, "doc_view_rest");
+    assert_eq!(
+        (rest.execute, rest.security, rest.strict, rest.language),
+        (Execute::Revoked, Security::Invoker, false, Language::Plpgsql),
+        "revoked, as its caller, not STRICT: a NULL statement token is no reason to answer NULL"
+    );
+    let params: Vec<(&str, &ParamKind)> = rest.params.iter().map(|p| (p.name.as_str(), &p.kind)).collect();
+    let typed = |t: &str| ParamKind::Typed(t.into());
+    assert_eq!(
+        params,
+        [("p_tableoid", &typed("oid")), ("p_ctid", &typed("tid")), ("p_statement", &typed("text"))],
+        "the row is passed by where it is, so none of its columns is copied"
+    );
+    assert!(rest.body.ends_with(" FROM docs WHERE docs.tableoid = p_tableoid AND docs.ctid = p_ctid);\nEND"), "it reads that one row again:\n{}", rest.body);
+    assert!(rest.create_sql().ends_with("REVOKE EXECUTE ON FUNCTION auth.doc_view_rest(oid, tid, text) FROM PUBLIC, authenticated;"));
+    let s = demesne_syntax::parse(&src).expect("parses");
+    let manifest = Sql::new(&s).manifest().expect("a manifest");
+    let lists = manifest.execute.expect("the manifest records who runs each function");
+    assert!(lists.revoked.contains("auth.doc_view_rest(oid, tid, text)"), "{:?}", lists.revoked);
+    assert!(!rest.body.contains("demesne_route") && !rest.body.contains("p_doc_id"), "a tail reads only the row and the statement it is passed");
+}
+
+#[test]
+fn a_tail_that_would_start_little_or_a_judgment_whose_first_arm_is_heavy_stays_whole() {
+    for (why, view) in [
+        ("a tail of one helper call", "owner + @claim(\"k0\", \"v0\") + grantee:read + under".to_string()),
+        ("a first arm too heavy to start on every call", format!("({SOME} and @claim(\"k0\", \"v0\")) + owner")),
+        ("every branch reads only claims", "owner + @claim(\"k0\", \"v0\") + under".to_string()),
+    ] {
+        let defs = definers(&spec("doc", 0, &view));
+        assert!(rests(&defs).is_empty(), "{why}: no tail");
+        assert!(!read_judgment(get(&defs, "doc_composition_under")).contains("_rest("), "{why}");
+    }
+}
+
+#[test]
+fn compositions_judging_the_same_branches_share_one_tail_and_each_bound_has_its_own() {
+    let view = SOME.replacen("and over)))", "and over)) and none s in setting rule_slots where role = \"except\" (@slot(kind, \"tree\") and over))", 1);
+    let defs = definers(&spec("doc", 0, &format!("owner + {view}")));
+    let names: Vec<&str> = rests(&defs).iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["doc_view_rest", "doc_view_upper_rest"], "one tail for each bound");
+    for (composition, tail) in
+        [("doc_composition_under", "doc_view_rest("), ("doc_composition_over", "doc_view_rest("), ("doc_composition_over_upper", "doc_view_upper_rest(")]
+    {
+        assert!(read_judgment(get(&defs, composition)).contains(tail), "{composition} calls {tail}");
+    }
+}
+
+#[test]
+fn only_the_function_a_policy_calls_splits_its_judgment_and_a_name_too_long_for_postgres_keeps_it_whole() {
+    let defs = definers(&spec("doc", 1, &format!("owner + {SOME}")));
+    let nested = get(&defs, "doc_composition_over_0");
+    assert!(
+        nested.arms.iter().all(|arm| !arm.body.contains("_rest(")) && nested.arms.iter().any(|arm| arm.body.contains("unnest(")),
+        "the level below judges whole"
+    );
+    assert!(read_judgment(get(&defs, "doc_composition_under")).contains("auth.doc_view_rest("), "the level a policy calls splits");
+    let long = "d".repeat(54);
+    let defs = definers(&spec(&long, 0, &format!("owner + {SOME}")));
+    assert!(rests(&defs).is_empty(), "{long}_view_rest would pass Postgres' 63 bytes");
+    let fits = "d".repeat(53);
+    assert_eq!(rests(&definers(&spec(&fits, 0, &format!("owner + {SOME}")))).len(), 1, "{fits}_view_rest fits");
+}
+
+#[test]
+fn a_composition_keys_its_memo_by_every_setting_its_tail_reads() {
+    let src = spec("doc", 0, &format!("owner + {SOME}")).replace(&format!(" path route along {HOPS}"), "").replace("  nested 0\n", "");
+    let defs = definers(&src);
+    let under = get(&defs, "doc_composition_under");
+    let own = under.body.replace("coalesce(current_setting('request.rule_slots', true), '')", "");
+    assert!(!own.contains("request.rule_slots") && get(&defs, "doc_view_rest").body.contains("request.rule_slots"), "only the tail reads the slots");
+    assert!(
+        under.body.contains("IS DISTINCT FROM coalesce(current_setting('request.rule_slots', true), '')"),
+        "the memo's head compares a setting the tail reads, so a changed setting never answers from the memo:\n{}",
+        under.body
+    );
+}

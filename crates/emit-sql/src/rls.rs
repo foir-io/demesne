@@ -444,6 +444,10 @@ impl Sql<'_> {
     }
 
     pub(crate) fn rls_predicate(&self, obj: &Object, pm: &Perm, cust: Option<&Subject>, virt: &Virtual) -> R<String> {
+        self.whole().rls_predicate_split(obj, pm, cust, virt, self.tail)
+    }
+
+    fn rls_predicate_split(&self, obj: &Object, pm: &Perm, cust: Option<&Subject>, virt: &Virtual, tail: Option<&crate::tail::Tail>) -> R<String> {
         let cust_claim = cust.map_or("", demesne_syntax::Subject::identifies);
         let rels = rels_of(obj);
         let obj_leaf = leaf(obj);
@@ -451,7 +455,19 @@ impl Sql<'_> {
         let has_staff = self.s.object_references_staff(obj);
         let mut branches = self.rls_subject_branches(obj, virt, obj_leaf, obj_is_global, has_staff, pm.maps());
         let (named, scoped_grant) = self.rls_expr_top_branches(obj, pm, &mut branches)?;
-        let block_terms = self.node_frags(obj, pm, &pm.tree, &rels, cust_claim)?;
+        let block_terms = match tail {
+            Some(tail) => {
+                let arms = match &pm.tree {
+                    PermNode::Or(kids) => compiled_order(kids),
+                    whole => vec![whole],
+                };
+                let render = |judge: Sql<'_>, at: std::ops::Range<usize>| -> R<Vec<String>> {
+                    Ok(arms[at].iter().map(|arm| judge.node_frags(obj, pm, arm, &rels, cust_claim)).collect::<R<Vec<_>>>()?.concat())
+                };
+                tail.split(*self, arms.len(), render)?
+            }
+            None => self.node_frags(obj, pm, &pm.tree, &rels, cust_claim)?,
+        };
         let containment = self.rls_containment_block(obj, obj_leaf, &branches.inject, pm.maps())?;
         let containment_bearing = scoped_grant || !block_terms.is_empty();
         let block = branches.bound_by_terms(&named, &containment, &block_terms, containment_bearing);
@@ -773,23 +789,27 @@ impl Sql<'_> {
 
     fn node_frags_mode(&self, obj: &Object, pm: &Perm, n: &PermNode, rels: &Rels, cust_claim: &str, require: bool) -> R<Vec<String>> {
         match n {
-            PermNode::Leaf(t) => {
-                if require {
-                    self.require_leaf_frags(obj, pm, t, rels, cust_claim)
-                } else {
-                    self.rls_leaf_frags(obj, pm, t, rels, cust_claim)
-                }
-            }
+            PermNode::Leaf(t) => match self.required_row {
+                None => self.leaf_frags((obj, pm, t), rels, cust_claim, require),
+                Some(required) => self.leaf_frags_by_row(required, (obj, pm, t), rels, cust_claim, require),
+            },
             PermNode::Or(kids) => {
-                let is_some = |k: &&PermNode| k.term().is_some_and(|t| t.some_scope().is_some());
                 let mut out = Vec::new();
-                for k in kids.iter().filter(|k| !is_some(k)).chain(kids.iter().filter(is_some)) {
+                for k in compiled_order(kids) {
                     out.extend(self.node_frags_mode(obj, pm, k, rels, cust_claim, require)?);
                 }
                 Ok(out)
             }
             PermNode::And(kids) => {
-                let frags = kids.iter().map(|k| self.node_frags_mode(obj, pm, k, rels, cust_claim, require)).collect::<R<Vec<_>>>()?;
+                let mut frags = Vec::with_capacity(kids.len());
+                while frags.len() < kids.len() {
+                    let at = frags.len();
+                    let pair = kids.get(at + 1).and_then(|next| barred_beside(&kids[at], next)).filter(|_| !require);
+                    match pair.map(|pair| self.declared_pair(obj, pm, pair, rels, cust_claim)).transpose()?.flatten() {
+                        Some(fused) => frags.extend([vec![fused], Vec::new()]),
+                        None => frags.push(self.node_frags_mode(obj, pm, &kids[at], rels, cust_claim, require)?),
+                    }
+                }
                 let parts = conjuncts(kids, &frags);
                 if parts.is_empty() {
                     return Ok(Vec::new());
@@ -804,6 +824,19 @@ impl Sql<'_> {
                 Ok(vec![format!("({}) IS NOT TRUE", kf.join(" OR "))])
             }
         }
+    }
+
+    fn leaf_frags(&self, (obj, pm, t): (&Object, &Perm, &Term), rels: &Rels, cust_claim: &str, require: bool) -> R<Vec<String>> {
+        if require { self.require_leaf_frags(obj, pm, t, rels, cust_claim) } else { self.rls_leaf_frags(obj, pm, t, rels, cust_claim) }
+    }
+
+    fn leaf_frags_by_row(&self, required: &str, at: (&Object, &Perm, &Term), rels: &Rels, cust_claim: &str, require: bool) -> R<Vec<String>> {
+        let judge = Sql { required_row: None, ..*self };
+        if judge.unhoisted().leaf_frags(at, rels, cust_claim, require)? == judge.flipped().unhoisted().leaf_frags(at, rels, cust_claim, require)? {
+            return judge.leaf_frags(at, rels, cust_claim, require);
+        }
+        let (kept, barred) = (judge.leaf_frags(at, rels, cust_claim, require)?, judge.flipped().leaf_frags(at, rels, cust_claim, require)?);
+        Ok(vec![format!("CASE WHEN {required} THEN ({}) ELSE ({}) END", kept.join(" OR "), barred.join(" OR "))])
     }
 
     fn emit_term(&self, obj: &Object, pm: &Perm, t: &Term, rels: &Rels, cust_claim: &str) -> R<Vec<String>> {
@@ -881,6 +914,7 @@ impl Sql<'_> {
                 let (col, claim) = t.slot_held().expect("a slot_held term carries its column and claim");
                 Ok(vec![self.held_sql(&format!("{SLOT}.{col}"), claim)])
             }
+            "element_held" => Ok(vec![self.held_sql(ELEMENT, t.element_held().expect("an element_held term carries its claim"))]),
             "holds_at" => Err(format!("{} on {}: it reads the rows a composition's `path` declares, and is written only there", t.display(), quote(&obj.name))),
             "within" => {
                 let col = self.s.scope_col(obj, t.within_level());
@@ -952,6 +986,72 @@ impl Sql<'_> {
         }])
     }
 
+    fn declared_pair(
+        &self,
+        obj: &Object,
+        pm: &Perm,
+        (every, none): (&demesne_syntax::DeclaredScope, &demesne_syntax::DeclaredScope),
+        rels: &Rels,
+        cust_claim: &str,
+    ) -> R<Option<String>> {
+        let (Some((col, required)), Some((_, barred))) = (&every.filter, &none.filter) else { return Ok(None) };
+        if !self.bounds_agree_at_every_leaf(obj, pm, &every.body, rels, cust_claim)? {
+            return Ok(None);
+        }
+        let role = format!("{SLOT}.{col}");
+        let is_required = format!("{role} = {}", quote_literal(required));
+        let body = if self.unhoisted().node_frags(obj, pm, &every.body, rels, cust_claim)?
+            == self.flipped().unhoisted().node_frags(obj, pm, &every.body, rels, cust_claim)?
+        {
+            self.node_frags(obj, pm, &every.body, rels, cust_claim)?
+        } else {
+            Sql { required_row: Some(&is_required), ..*self }.node_frags(obj, pm, &every.body, rels, cust_claim)?
+        };
+        if body.is_empty() {
+            return Err(format!("`every {}` on {}: its brackets compile to no predicate", every.var, quote(&obj.name)));
+        }
+        let rows = self.declared_rows(every, rels);
+        let passes = format!(
+            "(VALUES ({}), ({})) AS {PASS}(v), LATERAL (SELECT * FROM {rows} WHERE {role} = {PASS}.v OFFSET 0) AS {SLOT}",
+            quote_literal(required),
+            quote_literal(barred)
+        );
+        let fails = if self.bounds_above() {
+            format!("({}) IS NOT DISTINCT FROM ({role} <> {})", body.join(" OR "), quote_literal(required))
+        } else {
+            format!("({}) IS DISTINCT FROM ({is_required})", body.join(" OR "))
+        };
+        let decided = format!("NOT EXISTS (SELECT 1 FROM {passes} WHERE {fails})");
+        let decided = match every.counted {
+            Counted::AnyNumber => decided,
+            Counted::AtLeastOne => format!("(EXISTS (SELECT 1 FROM {rows} WHERE {is_required}) AND {decided})"),
+        };
+        Ok(Some(match &every.source {
+            DeclaredSource::Table { .. } => decided,
+            DeclaredSource::Setting(name) if self.bounds_above() => {
+                format!("(jsonb_typeof({}) IS DISTINCT FROM 'object' OR {decided})", self.declared_setting(name))
+            }
+            DeclaredSource::Setting(name) => {
+                format!("CASE WHEN jsonb_typeof({}) IS NOT DISTINCT FROM 'object' THEN {decided} ELSE false END", self.declared_setting(name))
+            }
+        }))
+    }
+
+    fn bounds_agree_at_every_leaf(&self, obj: &Object, pm: &Perm, n: &PermNode, rels: &Rels, cust_claim: &str) -> R<bool> {
+        match n {
+            PermNode::Leaf(t) => {
+                let (kept, barred) =
+                    (self.unhoisted().rls_leaf_frags(obj, pm, t, rels, cust_claim)?, self.flipped().unhoisted().rls_leaf_frags(obj, pm, t, rels, cust_claim)?);
+                Ok(kept.is_empty() == barred.is_empty())
+            }
+            PermNode::Not(k) => self.flipped().bounds_agree_at_every_leaf(obj, pm, k, rels, cust_claim),
+            PermNode::And(kids) | PermNode::Or(kids) => {
+                let agree = kids.iter().map(|k| self.bounds_agree_at_every_leaf(obj, pm, k, rels, cust_claim)).collect::<R<Vec<bool>>>()?;
+                Ok(agree.into_iter().all(|kid| kid))
+            }
+        }
+    }
+
     fn declared_rows(&self, scope: &demesne_syntax::DeclaredScope, rels: &Rels) -> String {
         let columns: BTreeSet<String> = declared_columns(scope, rels).into_iter().collect();
         match &scope.source {
@@ -1015,6 +1115,8 @@ impl Sql<'_> {
             borrow: Borrow::ByDefiner,
             asks: if self.asks == Asks::WithinStatement { Asks::WithinStatement } else { Asks::PerCall },
             hoist: self.hoist,
+            tail: None,
+            required_row: None,
         }
     }
 
@@ -1735,7 +1837,7 @@ impl Sql<'_> {
 
     pub(crate) fn perm_predicate(&self, obj: &Object, pm: &Perm, cust: Option<&Subject>, virt: &Virtual) -> R<String> {
         let pred = self.rls_predicate(obj, pm, cust, virt)?;
-        let req = self.perm_require_sql(obj, pm, cust)?;
+        let req = self.whole().perm_require_sql(obj, pm, cust)?;
         if req.is_empty() {
             return Ok(pred);
         }
@@ -1778,6 +1880,34 @@ pub(crate) fn conditions_fn(obj: &Object, r: &Relation) -> String {
 
 pub(crate) fn nearest_own_fn(lookup: &str) -> String {
     format!("{lookup}_own")
+}
+
+const PASS: &str = "demesne_pass";
+
+pub(crate) fn compiled_order(kids: &[PermNode]) -> Vec<&PermNode> {
+    let is_some = |k: &&PermNode| k.term().is_some_and(|t| t.some_scope().is_some());
+    kids.iter().filter(|k| !is_some(k)).chain(kids.iter().filter(is_some)).collect()
+}
+
+fn barred_beside<'n>(every: &'n PermNode, none: &'n PermNode) -> Option<(&'n demesne_syntax::DeclaredScope, &'n demesne_syntax::DeclaredScope)> {
+    let (every, none) = (every.term()?.declared_scope()?, none.term()?.declared_scope()?);
+    let (Some((col, required)), Some((none_col, barred))) = (&every.filter, &none.filter) else { return None };
+    let paired = every.quantifier == Quantifier::Every
+        && none.quantifier == Quantifier::None
+        && every.source == none.source
+        && col == none_col
+        && required != barred
+        && same_tree(&every.body, &none.body);
+    paired.then_some((every, none))
+}
+
+fn same_tree(a: &PermNode, b: &PermNode) -> bool {
+    match (a, b) {
+        (PermNode::Leaf(a), PermNode::Leaf(b)) => a.kind == b.kind,
+        (PermNode::Not(a), PermNode::Not(b)) => same_tree(a, b),
+        (PermNode::And(a), PermNode::And(b)) | (PermNode::Or(a), PermNode::Or(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_tree(a, b)),
+        _ => false,
+    }
 }
 
 fn conjuncts(kids: &[PermNode], frags: &[Vec<String>]) -> Vec<String> {

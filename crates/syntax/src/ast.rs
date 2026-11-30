@@ -1080,6 +1080,8 @@ pub enum Builtin {
     Some(Box<SomeScope>),
     /// `@element prefix "<text>"`: the element a `some` has bound starts with the text.
     ElementPrefix(String),
+    /// `@element held <claim>`: the element a `some` has bound is one of the claim's JSON array.
+    ElementHeld(String),
     /// `@clock(<column> reached)`: the row's instant is not in the future.
     Clock(String),
     /// `every <name> in <table>(<key column>) … ( <expression> )`, or `none …`.
@@ -1158,6 +1160,7 @@ impl Builtin {
                 format!("some {} in {}{prefix}{held}{clear} ({})", scope.var, scope.col, scope.body.display())
             }
             Builtin::ElementPrefix(p) => format!("@element prefix {}", quote(p)),
+            Builtin::ElementHeld(claim) => format!("@element held {claim}"),
             Builtin::Clock(col) => format!("@clock({col} reached)"),
             Builtin::Declared(scope) => {
                 let word = match scope.quantifier {
@@ -1211,6 +1214,7 @@ impl Builtin {
             Builtin::Holds(_) => "holds",
             Builtin::Some(_) => "some",
             Builtin::ElementPrefix(_) => "element",
+            Builtin::ElementHeld(_) => "element_held",
             Builtin::Clock(_) => "clock",
             Builtin::Declared(_) => "declared",
             Builtin::Slot { .. } => "slot",
@@ -1479,6 +1483,15 @@ impl Term {
     pub fn element_prefix(&self) -> Option<&str> {
         match self.builtin_ref() {
             Some(Builtin::ElementPrefix(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Returns the claim of `@element held <claim>`.
+    #[must_use]
+    pub fn element_held(&self) -> Option<&str> {
+        match self.builtin_ref() {
+            Some(Builtin::ElementHeld(claim)) => Some(claim),
             _ => None,
         }
     }
