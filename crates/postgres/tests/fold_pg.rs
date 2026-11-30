@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 
 const CALLER: &str = "demesne_fold_caller";
 const SLOTS: &str = r#"{"read.u.a":[{"role":"require","kind":"edge"}],"read.h.a":[{"role":"require","kind":"edge"}],"read.k.b":[{"role":"require","kind":"edge"},{"role":"except","kind":"tree"}],"read.t.c":[{"role":"require","kind":"tree"}],"read.u.x":[{"role":"require","kind":"edge"},{"role":"except","kind":"edge"}],"read.h.n":[{"role":"except","kind":"edge"}]}"#;
-const LETTERS: [(&str, bool); 4] = [("u", false), ("t", false), ("h", true), ("k", true)];
+const LETTERS: [(&str, bool, bool); 4] = [("u", false, false), ("t", false, true), ("h", true, false), ("k", true, true)];
 
 fn claims(held: &str) -> String {
-    format!(r#"{{"sub":"ann","estate_id":"e1"{held}}}"#)
+    format!(r#"{{"sub":"ann","estate_id":"e1","facts":{{"level":5}}{held}}}"#)
 }
 
 fn settings() -> Vec<(&'static str, Option<String>, Option<&'static str>)> {
@@ -23,6 +23,8 @@ fn settings() -> Vec<(&'static str, Option<String>, Option<&'static str>)> {
         ("slots not JSON", Some(claims(r#","rules_held":["read.h.a"]"#)), Some("{read")),
         ("slots an array", Some(claims(r#","rules_held":["read.h.a"]"#)), Some("[1]")),
         ("slots unset", Some(claims(r#","rules_held":["read.h.a"]"#)), None),
+        ("facts low", Some(r#"{"sub":"ann","estate_id":"e1","facts":{"level":1},"rules_held":["read.h.a","read.k.b"]}"#.into()), Some(SLOTS)),
+        ("no facts", Some(r#"{"sub":"ann","estate_id":"e1","rules_held":["read.h.a","read.k.b"]}"#.into()), Some(SLOTS)),
     ]
 }
 
@@ -31,15 +33,16 @@ const P_REORDERED: &str = "(@slot(kind, \"tree\") and under) + (@slot(kind, \"ed
 
 fn folded() -> String {
     format!(
-        "some r in rules_live prefix \"read.\" ((not (@element prefix \"read.h.\" + @element prefix \"read.k.\") + @element held rules_held) and every s in setting rule_slots where role = \"require\" nonempty and none where role = \"except\" ({P}))"
+        "some r in rules_live prefix \"read.\" ((not (@element prefix \"read.h.\" + @element prefix \"read.k.\") + @element held rules_held) and (not (@element prefix \"read.t.\" + @element prefix \"read.k.\") + terms) and every s in setting rule_slots where role = \"require\" nonempty and none where role = \"except\" ({P}))"
     )
 }
 
 fn by_letter() -> String {
-    let arm = |(letter, held): (&str, bool)| {
+    let arm = |(letter, held, terms): (&str, bool, bool)| {
         let held = if held { " held rules_held" } else { "" };
+        let terms = if terms { "terms and " } else { "" };
         format!(
-            "some r in rules_live prefix \"read.{letter}.\"{held} (every s in setting rule_slots where role = \"require\" nonempty ({P}) and none s in setting rule_slots where role = \"except\" ({P_REORDERED}))"
+            "some r in rules_live prefix \"read.{letter}.\"{held} ({terms}every s in setting rule_slots where role = \"require\" nonempty ({P}) and none s in setting rule_slots where role = \"except\" ({P_REORDERED}))"
         )
     };
     LETTERS.map(arm).join(" + ")
@@ -47,7 +50,7 @@ fn by_letter() -> String {
 
 fn spec(rows: &str, auth: &str, arms: &str) -> String {
     format!(
-        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nobject doc {{\n  table docs\n  scoped estate\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  nested 0\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along (every h in route_hops(route) (@slot(kind, \"live\") and @holds_at(doc_id, rule for select)))\n  permission view = {arms} @rls maps select\n}}\n"
+        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nobject doc {{\n  table docs\n  scoped estate\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation terms: member via conditions doc_terms(doc_id, term, op) values (num, txt, at) key rule on id from claim facts\n  nested 0\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along (every h in route_hops(route) (@slot(kind, \"live\") and @holds_at(doc_id, rule for select)))\n  permission view = {arms} @rls maps select\n}}\n"
     )
 }
 
@@ -70,6 +73,7 @@ const DATA: &str = "
       ('ann', 'd_mixed', 'read.h.a'), ('ann', 'd_mixed', 'read.k.b'), ('ann', 'd_far', 'read.u.a'), ('ann', 'd_hn', 'read.h.n');
     INSERT INTO doc_routes VALUES ('d_t', 'top', 'under', '', 'r_h'), ('d_k', 'top', 'under', '', 'r_none'), ('d_t_none', 'top_none', 'under', '', 'r_none'),
       ('d_mixed', 'top_none', 'under', '', 'r_none'), ('d_u', 'top', 'under', '', 'r_k'), ('d_hn', 'top', 'under', '', 'r_ux'), ('d_other', 'top', 'under', '', 'r_hn');
+    INSERT INTO doc_terms VALUES ('d_t', 'read.t.c', 'level', 'le', 3, NULL, NULL), ('d_k', 'read.k.b', 'level', 'le', 3, NULL, NULL), ('d_u', 'read.u.a', 'level', 'le', 9, NULL, NULL);
     INSERT INTO route_hops VALUES ('r_h', 'd_h', 'read.h.a', 'live'), ('r_k', 'd_k', 'read.k.b', 'live'), ('r_ux', 'd_ux', 'read.u.x', 'live'), ('r_hn', 'd_hn', 'read.h.n', 'live');
 ";
 
@@ -90,6 +94,7 @@ fn install(db: &mut Client, tag: &str, arms: &str) -> Installed {
          CREATE TABLE doc_shares (member_id text, doc_id text, rule text);
          CREATE TABLE doc_routes (below_id text, above_id text, chain text, field text, route text);
          CREATE TABLE route_hops (route text, doc_id text, rule text, kind text);
+         CREATE TABLE doc_terms (doc_id text, rule text, term text, op text, num double precision, txt text, at timestamptz);
          {DATA}
          RESET search_path;"
     ))
@@ -159,6 +164,12 @@ fn one_arm_that_narrows_by_element_and_reads_require_and_except_rows_once_answer
         "ann reads the letters she holds where held is asked, the rest as shared or under"
     );
     assert_eq!(reads("held none"), Some(Ok("d_u,top".into())), "with nothing held only letters that ask no held rule admit, and d_t's hop is an h letter");
+    assert_eq!(
+        reads("facts low"),
+        Some(Ok("d_h,d_mixed,d_u,top".into())),
+        "the stored terms bar the t letter where they fail, and a u letter's term is never asked"
+    );
+    assert_eq!(reads("no facts"), Some(Ok("d_h,d_mixed,d_u,top".into())), "a term the claim cannot decide admits nobody where it is asked");
     for (relation, doc, label, want) in [
         ("under", "d_t", "as issued", "true"),
         ("under", "d_t_none", "as issued", "false"),

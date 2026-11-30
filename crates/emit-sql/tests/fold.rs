@@ -5,7 +5,7 @@ const HOPS: &str = "(every h in route_hops(route) (@slot(kind, \"live\") and @ho
 
 fn spec(view: &str) -> String {
     format!(
-        "definers schema \"auth\"\ntables schema \"rows\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none; binds owner }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation owner: member via owner_id\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {HOPS}\n  permission view = {view} @rls maps select\n}}\n"
+        "definers schema \"auth\"\ntables schema \"rows\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none; binds owner }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation owner: member via owner_id\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation terms: member via conditions doc_terms(doc_id, term, op) values (num, txt, at) key rule on id from claim facts\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {HOPS}\n  permission view = {view} @rls maps select\n}}\n"
     )
 }
 
@@ -113,6 +113,22 @@ fn element_held_narrows_beside_a_term_that_grants_and_never_admits_by_itself() {
         ("owner + @element held rules_held", "outside a `some`"),
     ] {
         let err = compiled(&spec(alone)).expect_err(alone);
+        assert!(err.contains(why), "{alone}: {err}");
+    }
+}
+
+#[test]
+fn stored_conditions_asked_of_some_elements_narrow_beside_a_term_that_grants() {
+    let grant = "every s in setting rule_slots where role = \"require\" nonempty (@slot(kind, \"edge\") and shared)";
+    let guarded = "(not (@element prefix \"read.t.\" + @element prefix \"read.k.\") + terms)";
+    let (using, _) = emitted(&format!("owner + some r in rules_live prefix \"read.\" ({guarded} and {grant})"));
+    assert!(using.contains("(starts_with(demesne_element.v, 'read.t.') OR starts_with(demesne_element.v, 'read.k.')) IS NOT TRUE OR "), "{using}");
+    for (alone, why) in [
+        (format!("owner + some r in rules_live ({guarded})"), "would admit a caller by itself"),
+        (format!("owner + some r in rules_live (not @element prefix \"a.\" and {guarded})"), "would admit a caller by itself"),
+        ("owner + some r in rules_live ((@element prefix \"a.\" + @element prefix \"b.\") and terms)".to_string(), "would admit a caller by itself"),
+    ] {
+        let err = compiled(&spec(&alone)).expect_err(&alone);
         assert!(err.contains(why), "{alone}: {err}");
     }
 }

@@ -6,7 +6,8 @@ use demesne_runtime::quote_literal;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-pub(crate) const ROW: &str = "p_row";
+pub(crate) const TABLE: &str = "p_tableoid";
+pub(crate) const ROW: &str = "p_ctid";
 const NAME_BYTES: usize = 63;
 const NAMES_TRIED: usize = 64;
 // Postgres starts every sub-select of a statement whether or not it is reached, about half a microsecond each, and a
@@ -52,7 +53,7 @@ impl Tail {
             let query = self.hoist.once_a_query(|| {
                 let all = render(judge.hoisting(&self.hoist))?;
                 assert_eq!(all.len(), frags.len(), "a judgment renders the same branches with and without its reads kept");
-                Ok::<_, String>(format!("({}) FROM (SELECT ({ROW}).*) AS {}", all[inline..].join(" OR "), self.table))
+                Ok::<_, String>(format!("({}) FROM {t} WHERE {t}.tableoid = {TABLE} AND {t}.ctid = {ROW}", all[inline..].join(" OR "), t = self.table))
             })?;
             self.name_for(&rest_body(&query)).map(|name| (name, query))
         };
@@ -62,7 +63,7 @@ impl Tail {
             drop(made);
             return render(judge);
         };
-        let call = format!("{}.{name}({}.*, {OWN_STATEMENT})", self.schema, self.table);
+        let call = format!("{}.{name}({t}.tableoid, {t}.ctid, {OWN_STATEMENT})", self.schema, t = self.table);
         *made = Some((name, rest_body(&query)));
         Ok(frags.into_iter().take(inline).chain([call]).collect())
     }
@@ -88,10 +89,10 @@ pub(crate) fn rest_body(query: &str) -> String {
     format!("#variable_conflict use_column\nBEGIN\n  RETURN {query};\nEND")
 }
 
-pub(crate) fn rest_fn(name: String, body: String, row_type: String) -> GenFn {
+pub(crate) fn rest_fn(name: String, body: String) -> GenFn {
     GenFn {
         name,
-        params: vec![Param::typed(ROW, row_type), Param::typed(OWN_STATEMENT, "text")],
+        params: vec![Param::typed(TABLE, "oid"), Param::typed(ROW, "tid"), Param::typed(OWN_STATEMENT, "text")],
         body,
         raw_body: true,
         language: Language::Plpgsql,

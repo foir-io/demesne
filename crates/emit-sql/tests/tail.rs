@@ -44,7 +44,10 @@ fn a_judgment_keeps_the_branches_that_read_only_the_callers_claims_and_calls_its
     let under = get(&defs, "doc_composition_under");
     let judged = read_judgment(under);
     let (inline, called) = judged.rsplit_once(" OR ").unwrap_or_else(|| panic!("the judgment ends in its tail:\n{judged}"));
-    assert_eq!(called, "auth.doc_view_rest(docs.*, p_statement)))))", "the tail is the last branch, passed the row and the call's own statement");
+    assert_eq!(
+        called, "auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)))))",
+        "the tail is the last branch, passed the row and the call's own statement"
+    );
     for kept in ["owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub')", "->> 'k0') = 'v0'"] {
         assert!(inline.contains(kept), "{kept} stays inline:\n{inline}");
     }
@@ -75,12 +78,18 @@ fn a_tail_runs_as_its_caller_only_inside_the_generated_functions_and_answers_unk
         "revoked, as its caller, not STRICT: a NULL statement token is no reason to answer NULL"
     );
     let params: Vec<(&str, &ParamKind)> = rest.params.iter().map(|p| (p.name.as_str(), &p.kind)).collect();
-    assert_eq!(params, [("p_row", &ParamKind::Typed("rows.docs".into())), ("p_statement", &ParamKind::Typed("text".into()))]);
-    assert!(rest.create_sql().ends_with("REVOKE EXECUTE ON FUNCTION auth.doc_view_rest(rows.docs, text) FROM PUBLIC, authenticated;"));
+    let typed = |t: &str| ParamKind::Typed(t.into());
+    assert_eq!(
+        params,
+        [("p_tableoid", &typed("oid")), ("p_ctid", &typed("tid")), ("p_statement", &typed("text"))],
+        "the row is passed by where it is, so none of its columns is copied"
+    );
+    assert!(rest.body.ends_with(" FROM docs WHERE docs.tableoid = p_tableoid AND docs.ctid = p_ctid);\nEND"), "it reads that one row again:\n{}", rest.body);
+    assert!(rest.create_sql().ends_with("REVOKE EXECUTE ON FUNCTION auth.doc_view_rest(oid, tid, text) FROM PUBLIC, authenticated;"));
     let s = demesne_syntax::parse(&src).expect("parses");
     let manifest = Sql::new(&s).manifest().expect("a manifest");
     let lists = manifest.execute.expect("the manifest records who runs each function");
-    assert!(lists.revoked.contains("auth.doc_view_rest(rows.docs, text)"), "{:?}", lists.revoked);
+    assert!(lists.revoked.contains("auth.doc_view_rest(oid, tid, text)"), "{:?}", lists.revoked);
     assert!(!rest.body.contains("demesne_route") && !rest.body.contains("p_doc_id"), "a tail reads only the row and the statement it is passed");
 }
 

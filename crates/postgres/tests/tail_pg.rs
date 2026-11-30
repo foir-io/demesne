@@ -56,6 +56,12 @@ fn connect() -> Client {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Table {
+    Plain,
+    Partitioned,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     TailCalled,
     Whole,
@@ -89,7 +95,7 @@ const DATA: &str = "
       ('w_live', 'a_own', 'write.edge', 'live', '');
 ";
 
-fn install(db: &mut Client, tag: &str, form: Form) -> Installed {
+fn install(db: &mut Client, tag: &str, form: Form, table: Table) -> Installed {
     let (rows, auth) = (format!("demesne_tail_{tag}_rows"), format!("demesne_tail_{tag}_auth"));
     let src = spec(&rows, &auth);
     let s = demesne_syntax::parse(&src).unwrap_or_else(|e| panic!("the spec parses: {e}\n{src}"));
@@ -97,7 +103,11 @@ fn install(db: &mut Client, tag: &str, form: Form) -> Installed {
     let sql = demesne_emit_sql::Sql::new(&s);
     let (defs, rls) = (sql.emit_definers().expect("the definers compile"), sql.emit_rls().expect("the policies compile"));
     let definers = demesne_emit_sql::definers_sql(&defs);
-    for called in ["_view_rest(docs.*, p_statement)", "_view_upper_rest(docs.*, p_statement)", "_view_rest_2(docs.*, p_statement)"] {
+    for called in [
+        "_view_rest(docs.tableoid, docs.ctid, p_statement)",
+        "_view_upper_rest(docs.tableoid, docs.ctid, p_statement)",
+        "_view_rest_2(docs.tableoid, docs.ctid, p_statement)",
+    ] {
         assert!(definers.contains(called), "the chains call their tails: {called}");
     }
     let definers = match form {
@@ -105,11 +115,18 @@ fn install(db: &mut Client, tag: &str, form: Form) -> Installed {
         Form::Whole => hoisted::plain(&split::unsplit(&definers)),
     };
     assert_eq!(definers.contains("_rest"), form == Form::TailCalled, "judged whole, no judgment calls a tail");
+    let docs = match table {
+        Table::Plain => "CREATE TABLE docs (id text PRIMARY KEY, estate_id text, rules_live text[], note text, owner_id text);",
+        Table::Partitioned => {
+            "CREATE TABLE docs (id text, estate_id text, rules_live text[], note text, owner_id text) PARTITION BY LIST (estate_id);
+             CREATE TABLE docs_e1 PARTITION OF docs FOR VALUES IN ('e1'); CREATE TABLE docs_e2 PARTITION OF docs FOR VALUES IN ('e2');"
+        }
+    };
     db.batch_execute(&format!(
         "DROP SCHEMA IF EXISTS {rows} CASCADE; DROP SCHEMA IF EXISTS {auth} CASCADE; CREATE SCHEMA {rows}; CREATE SCHEMA {auth};
          DO $$ BEGIN CREATE ROLE {CALLER} NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
          SET search_path = {rows};
-         CREATE TABLE docs (id text PRIMARY KEY, estate_id text, rules_live text[], note text, owner_id text);
+         {docs}
          CREATE TABLE doc_acl (doc_id text, principal_kind text, principal_id text, access text);
          CREATE TABLE doc_shares (member_id text, doc_id text, rule text);
          CREATE TABLE doc_routes (below_id text, above_id text, chain text, field text, route text);
@@ -200,8 +217,8 @@ fn answered<'o>(got: &'o BTreeMap<(String, String), Outcome>, label: &str, what:
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
 fn a_judgment_that_calls_its_tail_answers_and_raises_as_the_judgment_whole_does() {
     let mut db = connect();
-    let called = install(&mut db, "called", Form::TailCalled);
-    let whole = install(&mut db, "whole", Form::Whole);
+    let called = install(&mut db, "called", Form::TailCalled, Table::Plain);
+    let whole = install(&mut db, "whole", Form::Whole, Table::Plain);
     let (got, want) = (outcomes(&mut db, &called), outcomes(&mut db, &whole));
     called.remove(&mut db);
     whole.remove(&mut db);
@@ -246,9 +263,28 @@ fn a_judgment_that_calls_its_tail_answers_and_raises_as_the_judgment_whole_does(
 
 #[test]
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn a_tail_judges_the_row_it_is_passed_where_partitions_hold_rows_at_the_same_place() {
+    let mut db = connect();
+    let called = install(&mut db, "parts_called", Form::TailCalled, Table::Partitioned);
+    let whole = install(&mut db, "parts_whole", Form::Whole, Table::Partitioned);
+    let shared: i64 = db
+        .query_one(&format!("SELECT count(*) FROM (SELECT ctid FROM {}.docs GROUP BY ctid HAVING count(DISTINCT tableoid) > 1) AS places", called.rows), &[])
+        .expect("the rows' places")
+        .get(0);
+    assert!(shared > 0, "two partitions hold a row at one place, so a tail that found its row by place alone would read two");
+    let (got, want) = (outcomes(&mut db, &called), outcomes(&mut db, &whole));
+    called.remove(&mut db);
+    whole.remove(&mut db);
+    let differ: Vec<_> = got.iter().filter(|(k, v)| want.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone(), want.get(k).cloned())).collect();
+    assert!(differ.is_empty(), "every call answers or raises alike over a partitioned table: {differ:#?}");
+    assert!(got.values().filter(|o| o.is_ok()).count() > got.len() / 2, "most calls answer");
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
 fn a_tail_runs_only_inside_the_judgment_that_calls_it_and_tells_a_direct_caller_nothing() {
     let mut db = connect();
-    let at = install(&mut db, "direct", Form::TailCalled);
+    let at = install(&mut db, "direct", Form::TailCalled, Table::Plain);
     let tails: Vec<(String, bool, bool, String, String)> = db
         .query(
             "SELECT p.oid::regprocedure::text, p.prosecdef, p.proisstrict, p.provolatile::text, coalesce(p.proacl::text, '') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname LIKE '%\\_rest%' ORDER BY 1",
@@ -271,9 +307,9 @@ fn a_tail_runs_only_inside_the_judgment_that_calls_it_and_tells_a_direct_caller_
     as_caller(&mut tx, Some(&ann(r#","k1":"v1""#)), Some(SLOTS));
     for (name, _, _, _, _) in &tails {
         let fn_name = name.split('(').next().expect("a signature has a name");
-        let made_up = format!("SELECT {fn_name}(ROW('x_made_up', 'e1', '{{read.edge}}', '', 'zed')::{}.docs, NULL)::text", at.rows);
+        let made_up = format!("SELECT {fn_name}('{}.docs'::regclass, '(0,1)'::tid, NULL)::text", at.rows);
         let outcome = asked(&mut tx, &made_up);
-        assert!(outcome.as_ref().is_err_and(|e| e.starts_with("42501 ")), "{name} on a made-up row answers a direct caller nothing: {outcome:?}");
+        assert!(outcome.as_ref().is_err_and(|e| e.starts_with("42501 ")), "{name}, asked directly of a row by its place, answers nothing: {outcome:?}");
     }
     tx.rollback().expect("rollback");
     at.remove(&mut db);

@@ -1,10 +1,15 @@
 use crate::hoisted::{closing, plain};
-use demesne_emit_sql::{GenFn, ParamKind};
+use demesne_emit_sql::GenFn;
 
 pub(crate) struct Rest {
     pub(crate) call: String,
     pub(crate) query: String,
-    pub(crate) table: String,
+}
+
+pub(crate) fn row_read(read: &str) -> Option<String> {
+    let (judged, from) = read.rsplit_once(" FROM ")?;
+    let (table, located) = from.split_once(' ')?;
+    (located == format!("WHERE {table}.tableoid = p_tableoid AND {table}.ctid = p_ctid")).then(|| judged.to_string())
 }
 
 impl Rest {
@@ -15,8 +20,7 @@ impl Rest {
             let inner = self.query.strip_prefix("(SELECT ").and_then(|q| q.strip_suffix(')'));
             inner.unwrap_or_else(|| panic!("a rest's query is a scalar query: {:.200}", self.query)).to_string()
         };
-        let from = format!(" FROM (SELECT (p_row).*) AS {}", self.table);
-        read.strip_suffix(&from).unwrap_or_else(|| panic!("a rest's query reads the row it is passed: {read:.300}")).to_string()
+        row_read(&read).unwrap_or_else(|| panic!("a rest's query reads the row it is passed: {read:.300}"))
     }
 }
 
@@ -40,12 +44,8 @@ pub(crate) fn inlined(text: &str, rests: &[Rest]) -> String {
 
 pub(crate) fn rests_of(defs: &[GenFn]) -> Vec<Rest> {
     defs.iter()
-        .filter(|f| f.params.first().is_some_and(|p| p.name == "p_row"))
-        .map(|f| {
-            let ParamKind::Typed(row) = &f.params[0].kind else { panic!("{}: a rest takes the row as its table's type", f.name) };
-            let table = row.rsplit('.').next().expect("split yields at least one part").to_string();
-            Rest { call: format!("{}.{}(", f.schema(), f.name), query: query_of(&f.body), table }
-        })
+        .filter(|f| f.params.first().is_some_and(|p| p.name == "p_tableoid"))
+        .map(|f| Rest { call: format!("{}.{}(", f.schema(), f.name), query: query_of(&f.body) })
         .collect()
 }
 

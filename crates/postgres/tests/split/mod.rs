@@ -8,13 +8,13 @@ struct Rest {
 fn rest_of(block: &str) -> Option<Rest> {
     let head = block.strip_prefix("CREATE OR REPLACE FUNCTION ")?;
     let (name, params) = head.split_once('(')?;
-    let row = params.strip_prefix("p_row ")?.split_once(',')?.0;
-    let table = row.rsplit('.').next()?;
+    params.strip_prefix("p_tableoid oid, p_ctid tid, p_statement text)")?;
     let body = block.split_once("AS $$\n")?.1.split_once("\n$$;")?.0;
     let query = body.split_once("\n  RETURN ")?.1.strip_suffix(";\nEND")?;
     let read = if query.starts_with("(WITH ") { plain(query) } else { query.strip_prefix("(SELECT ")?.strip_suffix(')')?.to_string() };
-    let tail = read.strip_suffix(&format!(" FROM (SELECT (p_row).*) AS {table}"))?.to_string();
-    Some(Rest { call: format!("{name}("), tail })
+    let (tail, from) = read.rsplit_once(" FROM ")?;
+    let (table, located) = from.split_once(' ')?;
+    (located == format!("WHERE {table}.tableoid = p_tableoid AND {table}.ctid = p_ctid")).then(|| Rest { call: format!("{name}("), tail: tail.to_string() })
 }
 
 pub(crate) fn unsplit(sql: &str) -> String {

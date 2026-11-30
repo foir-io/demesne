@@ -638,7 +638,7 @@ impl<'a> Sql<'a> {
         let admits = hoist.once_a_statement(|| Ok::<_, String>(admits_of(&judge.splitting(&tail).op_predicate(base, op, virt)?)))?;
         let fresh = tail.made().filter(|(name, _)| !taken(name));
         if let Some((name, body)) = fresh {
-            made.push(rest_fn(name, body, format!("{}.{}", self.s.table_schema(), obj.table)));
+            made.push(rest_fn(name, body));
         }
         Ok(admits)
     }

@@ -904,7 +904,7 @@ fn check_brackets(what: &str, body: &PermNode, rels: &Rels) -> Vec<String> {
     if body.is_nil() || !perm_positive(body) {
         errs.push(format!("uses `{what}` whose brackets hold no positive term — a `not` inside them must be combined with `and` with a positive term"));
     }
-    if let Some(row) = row_term_admitting(body) {
+    if let Some(row) = row_term_admitting(body, rels) {
         errs.push(format!(
             "uses `{what}` in which {} would admit a caller by itself — a test of the row, the element or the declared row only narrows another term",
             row.display()
@@ -1018,45 +1018,45 @@ fn narrows_only(n: &PermNode) -> bool {
     is_row_leaf(n) || matches!(n, PermNode::Leaf(t) if matches!(t.builtin(), "slot_held" | "element_held"))
 }
 
-fn narrowing_tree(n: &PermNode) -> bool {
+fn narrowing_tree(n: &PermNode, rels: &Rels) -> bool {
     match n {
-        PermNode::Leaf(_) => narrows_only(n),
-        PermNode::Not(k) => narrowing_tree(k),
-        PermNode::And(kids) | PermNode::Or(kids) => !kids.is_empty() && kids.iter().all(narrowing_tree),
+        PermNode::Leaf(_) => narrows_only(n) || conditions_leaf(n, rels).is_some(),
+        PermNode::Not(k) => narrowing_tree(k, rels),
+        PermNode::And(kids) | PermNode::Or(kids) => !kids.is_empty() && kids.iter().all(|k| narrowing_tree(k, rels)),
     }
 }
 
-fn first_leaf(n: &PermNode) -> Option<&Term> {
+fn first_test(n: &PermNode) -> Option<&Term> {
     match n {
-        PermNode::Leaf(t) => Some(t),
-        PermNode::Not(k) => first_leaf(k),
-        PermNode::And(kids) | PermNode::Or(kids) => kids.iter().find_map(first_leaf),
+        PermNode::Leaf(t) => narrows_only(n).then_some(t),
+        PermNode::Not(k) => first_test(k),
+        PermNode::And(kids) | PermNode::Or(kids) => kids.iter().find_map(first_test),
     }
 }
 
-fn row_term_admitting(n: &PermNode) -> Option<&Term> {
+fn row_term_admitting<'a>(n: &'a PermNode, rels: &Rels) -> Option<&'a Term> {
     match n {
         PermNode::Leaf(t) => narrows_only(n).then_some(t),
         PermNode::Not(k) => {
             if narrows_only(k) {
                 return k.term();
             }
-            row_term_admitting(k)
+            row_term_admitting(k, rels)
         }
-        PermNode::And(kids) => row_term_admitting_conjunction(kids),
-        PermNode::Or(kids) => kids.iter().find_map(row_term_admitting),
+        PermNode::And(kids) => row_term_admitting_conjunction(kids, rels),
+        PermNode::Or(kids) => kids.iter().find_map(|k| row_term_admitting(k, rels)),
     }
 }
 
-fn row_term_admitting_conjunction(kids: &[PermNode]) -> Option<&Term> {
+fn row_term_admitting_conjunction<'a>(kids: &'a [PermNode], rels: &Rels) -> Option<&'a Term> {
     let mut row_term: Option<&Term> = None;
     let mut grants = false;
     for k in kids {
-        if narrowing_tree(k) {
-            row_term = first_leaf(k);
+        if let Some(leaf) = first_test(k).filter(|_| narrowing_tree(k, rels)) {
+            row_term = Some(leaf);
             continue;
         }
-        if let Some(t) = row_term_admitting(k) {
+        if let Some(t) = row_term_admitting(k, rels) {
             return Some(t);
         }
         grants |= perm_positive(k);
@@ -1086,6 +1086,8 @@ fn conditions_admitting<'a>(n: &'a PermNode, rels: &Rels) -> Option<&'a Term> {
             for k in kids {
                 if let Some(t) = conditions_leaf(k, rels) {
                     narrowing = Some(t);
+                } else if narrowing_tree(k, rels) {
+                    narrowing = narrowing.or_else(|| conditions_in(k, rels));
                 } else if let Some(t) = conditions_admitting(k, rels) {
                     return Some(t);
                 } else {
@@ -1094,6 +1096,14 @@ fn conditions_admitting<'a>(n: &'a PermNode, rels: &Rels) -> Option<&'a Term> {
             }
             narrowing.filter(|_| !grants)
         }
+    }
+}
+
+fn conditions_in<'a>(n: &'a PermNode, rels: &Rels) -> Option<&'a Term> {
+    match n {
+        PermNode::Leaf(_) => conditions_leaf(n, rels),
+        PermNode::Not(k) => conditions_in(k, rels),
+        PermNode::And(kids) | PermNode::Or(kids) => kids.iter().find_map(|k| conditions_in(k, rels)),
     }
 }
 
@@ -1116,7 +1126,7 @@ fn check_perm_polarity(o: &Object, pm: &Perm) -> Option<Finding> {
             format!("permission {}.{} uses {} where it would admit a caller by itself — {CONDITIONS_NARROW}", o.name, pm.verb, t.display()),
         ));
     }
-    if let Some(t) = row_term_admitting(&pm.tree) {
+    if let Some(t) = row_term_admitting(&pm.tree, &crate::analysis::rels_of(o)) {
         return Some(Finding::at(
             pm.pos.line,
             format!(
