@@ -6,7 +6,7 @@ use crate::error::Error;
 use crate::vocab::to_runtime;
 use demesne_gocompat::quote;
 use demesne_runtime as rt;
-use demesne_syntax::{RoleStore, Spec};
+use demesne_syntax::{Object, PermNode, RoleStore, Spec, Term};
 use std::collections::BTreeMap;
 
 fn s(o: Option<&str>) -> rt::Str {
@@ -19,6 +19,26 @@ fn o(v: impl Into<String>) -> rt::Str {
 
 fn l(v: &[String]) -> rt::Strs {
     rt::owned_list(v.iter().cloned())
+}
+
+fn mode_terms(obj: &Object) -> Vec<&Term> {
+    let top: Vec<&Term> = obj.perm_terms().map(|(_, t)| t).filter(|t| t.mode_col().is_some()).collect();
+    if !top.is_empty() {
+        return top;
+    }
+    obj.perms.iter().flat_map(|pm| in_somes(&pm.tree)).filter(|t| t.mode_col().is_some()).collect()
+}
+
+fn in_somes(n: &PermNode) -> Vec<&Term> {
+    n.leaves()
+        .into_iter()
+        .filter_map(Term::some_scope)
+        .flat_map(|scope| {
+            let mut found = scope.body.leaves();
+            found.extend(in_somes(&scope.body));
+            found
+        })
+        .collect()
 }
 
 fn pick_role_store<'a>(spec: &'a Spec, rolestore: &str) -> Option<&'a RoleStore> {
@@ -159,7 +179,7 @@ pub trait SurfaceExt: SpecExt {
         r.scope_cols = l(&scope_cols);
         r.scope_nullable = obj.scoped.iter().map(|lvl| obj.scope_is_wildcard(lvl)).collect::<Vec<_>>().into();
         let mut read_modes = std::collections::BTreeSet::new();
-        for (_, t) in obj.perm_terms() {
+        for t in mode_terms(obj) {
             if let Some(col) = t.mode_col() {
                 r.mode_col = o(col);
                 read_modes.insert(t.mode_val().to_string());
