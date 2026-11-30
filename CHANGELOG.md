@@ -2,28 +2,34 @@
 
 ## v9.3.0
 
-A chain's ancestor judgment starts only the plan of the branches it reaches.
+A chain's ancestor judgment starts only the plan of the arms it reaches.
 Postgres starts every sub-select of a statement when the statement starts,
-reached or not, so a rule that admits by ownership first and asks two hundred
+reached or not, so a rule that admits by ownership early and asks two hundred
 sub-selects after it paid to start all of them on every call that ownership
-answered. The judgment now keeps, in the order the rule compiles, its first arms that
-each start at most eight sub-selects, until they would start more than 24 in
-all, and ends in a call to
-a new function, `<object>_<verb>_rest` (`_upper_rest` for an upper bound,
-`_rest_2` onwards for another cut of the same rule), which is passed the row's
-`tableoid` and `ctid`, reads that row again under the caller's snapshot and
-judges the remaining branches there. It is passed the row's place rather than
-the row because Postgres builds a whole-row value by detoasting every column,
-which a wide row made each call pay for; `tableoid` keeps apart partitions and
-inheritance children that hold rows at the same place. SQL's own `OR` evaluates the call only where
-the arms before it do not admit and keeps its unknown answer, and the arms keep
-their order, so every answer and every error is the judgment's. The function is STABLE, runs as its caller,
-is not STRICT, and EXECUTE on it is revoked from PUBLIC and the policy role:
-only the chain's function, running as the definers' owner, calls it, so a caller
-learns nothing from it. Chains that judge the same branches share one. A tail of
-fewer than five sub-selects stays inline, since a call that reaches it pays
-about 2.5 µs, so every specification in the corpus emits as 9.2.1 did. The
+answered. The judgment now keeps, in the order the rule compiles, its first arms
+that each start at most eight sub-selects, until they would start more than 24
+in all, and ends in a call to a new function, `<object>_<verb>_rest`
+(`_upper_rest` for an upper bound, `_rest_2` onwards for another cut of the same
+rule), which is passed the row's `tableoid` and `ctid`, reads that row again
+under the caller's snapshot and judges the remaining arms there. It is passed
+the row's place rather than the row because Postgres builds a whole-row value by
+detoasting every column, which a wide row made each call pay for; `tableoid`
+keeps apart partitions and inheritance children that hold rows at the same
+place. SQL's own `OR` evaluates the call only where the arms before it do not
+admit and keeps its unknown answer, and the arms keep their order, so every
+answer and every error is the judgment's. The function is STABLE, runs as its
+caller, is not STRICT, and EXECUTE on it is revoked from PUBLIC and the policy
+role: only the chain's function, running as the definers' owner, calls it, so a
+caller learns nothing from it. Chains that judge the same arms share one. A tail
+of fewer than five sub-selects stays inline, since a call that reaches it pays a
+few microseconds, so every specification in the corpus emits as 9.2.1 did. The
 policies, and the level below the one a policy calls, are unchanged.
+
+An arm written early is judged early only where it compiles early: at each `+`,
+the terms that are not a bare `some` compile first and the bare `some` terms
+after them, each group in the order written, and a parenthesized group counts as
+one term that is not a bare `some`. The GUIDE says how to place the arm most
+callers are admitted by.
 
 An `every` and the `none` beside it that read the same rows by one column with
 the same brackets are judged in one statement that names the brackets once,
@@ -40,28 +46,41 @@ it is joined to by `and`, so one arm can ask the held list, or stored
 conditions, of some elements and not of others. Written alone it would admit by
 itself and is refused.
 
+Measured by an adopter on its own specification, whose ancestor judgment
+compiled to about two hundred sub-selects, 9.2.1 against this release, µs a
+row, on a loaded machine where five to ten per cent is noise: a list read where each row has its
+own parent 300 and 224 to 234, a change 1,683 and 1,130 to 1,202, a delete
+1,520 and 1,163 to 1,247; rows sharing their parents 33.4 and 24.7 to 28.0; a
+read through a middle row each, two hops away, 285 and 250, a change 2,880 and
+2,109, a delete 11,060 and 9,945; a tree read one hop away 237 and 232, a change
+1,293 and 1,142. No cell of its set was slower than 9.2.1 on two samples.
+
 Measured on a development machine over 3000 rows a cell, 9.2.1 against this
-release, median of seven interleaved runs, µs a row, with the claims at 340
+release, the fastest of nine interleaved runs, µs a row, with the claims at 340
 characters and the settings at 2,705, on a rule that admits by ownership first:
-with an element's slots after it, a row whose ancestor admits by ownership 25.6
-and 19.5, and one whose every branch is reached 74.2 and 76.6; with 40 and 160
-`@claim` terms between them, which stay inline, 46.8 and 40.8, 175.6 and 178.5,
-114.2 and 107.5, 489.1 and 494.5; with 8 and 32 further `some` terms after it,
-64.2 and 20.0, 113.6 and 115.7, 187.5 and 20.8, 239.7 and 240.4; with required
-and excepted rows over one set of brackets, 28.5 and 19.7, 79.7 and 81.4.
+with an element's slots after it, a row whose ancestor admits by ownership 25.5
+and 19.4, and one whose every arm is reached 73.7 and 78.2; with 40 and 160
+`@claim` terms between them, 46.6 and 32.0, 175.2 and 180.8, 115.1 and 33.3,
+491.3 and 502.2; with 8 and 32 further `some` terms after it, 63.5 and 19.5,
+113.1 and 117.9, 190.6 and 20.5, 239.3 and 251.8; with required and excepted
+rows over one set of brackets, 28.2 and 19.7, 80.1 and 83.5. A call that reaches
+the tail pays for it where no arm before it admits.
 
 `tail_pg` installs the chains as emitted and with each tail inlined back into
 its judgment and every read where named, and compares each answer and each
-error over sixteen settings, among them a claim the head tests with
-another value while the tail's is unknown, for the policy's read and change and
-for every chain function called directly, upper bounds among them; it checks
-that a tail runs as its caller, is not STRICT and grants EXECUTE to neither
-PUBLIC nor the policy role, and that calling one directly on a made-up row is
-refused. `fold_pg` compares one arm that tests the element and reads required
-and excepted rows together with an arm per element prefix written the 9.2.1 way,
+error over sixteen settings, among them a claim the head tests with another
+value while the tail's is unknown, for the policy's read and change and for
+every chain function called directly, upper bounds among them, once over a
+plain table and once over one partitioned so that two partitions hold rows at
+the same place; it checks that a tail runs as its caller, is not STRICT and
+grants EXECUTE to neither PUBLIC nor the policy role, and that calling one
+directly is refused. `fold_pg` compares one arm that tests the element, asks the
+held list and stored conditions of some elements and reads required and
+excepted rows together with an arm per element prefix written the 9.2.1 way,
 for reads, point reads and the chain's lower and upper functions through a
-path's hops, over twelve settings. `tail` and `fold` check the emitted shapes,
-where a judgment is and is not split or a pair fused, and the refusals.
+path's hops, over fourteen settings. `tail` and `fold` check the emitted shapes:
+the head's budget, where a judgment is and is not split or a pair fused, and
+the refusals.
 
 ## v9.2.1
 
