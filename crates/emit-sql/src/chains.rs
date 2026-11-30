@@ -1,6 +1,7 @@
 use crate::definers::Definers;
 use crate::genfn::Param;
 use crate::genfn::{Bound, DefinerArm, Execute, GenFn, Language, Security};
+use crate::hoist::Hoist;
 use crate::rls::{Virtual, along_fn, leaf};
 use crate::{Binds, Sql};
 use demesne_gocompat::quote;
@@ -11,7 +12,8 @@ use demesne_model::conditional::{ELEMENT, SLOT, row_term_sql};
 pub(crate) const HOP: &str = "demesne_hop";
 pub(crate) const STATEMENT: &str = "(SELECT gen_random_uuid()::text)";
 pub(crate) const OWN_STATEMENT: &str = "p_statement";
-const MEMO_HEAD: &str = "__demesne_memo_head__";
+const MEMO_HEAD_CHANGED: &str = "__demesne_memo_head_changed__";
+const MEMO_HEAD_KEPT: &str = "__demesne_memo_head_kept__";
 const MEMO_SLOTS: usize = 8;
 const MEMO_ENTRIES: usize = 64;
 const MEMO_ONCE_BYTES: usize = 512;
@@ -105,7 +107,11 @@ fn settings_read(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn memo_head(fns: &[GenFn], texts: &[String], from: usize) -> String {
+pub(crate) fn memo_setting(schema: &str, name: &str) -> Option<String> {
+    (crate::remembered::plain(schema) && crate::remembered::plain(name)).then(|| format!("demesne.{schema}.{name}.memo"))
+}
+
+fn settings_reached<'t>(fns: &[GenFn], texts: &'t [String], from: usize) -> BTreeSet<&'t str> {
     let calls: Vec<String> = fns.iter().map(|f| format!("{}.{}(", f.schema(), f.name)).collect();
     let mut reached = vec![false; fns.len()];
     let mut queue = vec![from];
@@ -117,24 +123,32 @@ fn memo_head(fns: &[GenFn], texts: &[String], from: usize) -> String {
             queue.push(j);
         }
     }
-    let names: BTreeSet<&str> =
-        (0..fns.len()).filter(|&i| reached[i]).flat_map(|i| settings_read(&texts[i])).filter(|name| !name.starts_with("demesne.")).collect();
-    let parts: Vec<String> = names
-        .into_iter()
-        .map(|name| {
-            let read = format!("coalesce(current_setting({}, true), '')", quote_literal(name));
-            format!("length({read})::text || ':' || {read}")
-        })
-        .collect();
-    if parts.is_empty() { "chr(1)".into() } else { format!("chr(1) || {} || chr(1)", parts.join(" || chr(1) || ")) }
+    (0..fns.len()).filter(|&i| reached[i]).flat_map(|i| settings_read(&texts[i])).filter(|name| !name.starts_with("demesne.")).collect()
 }
 
-pub(crate) fn memo_heads(mut fns: Vec<GenFn>) -> Vec<GenFn> {
+fn memo_head(names: &BTreeSet<&str>, head: &str) -> (String, String) {
+    let (mut changed, mut kept) = (String::new(), String::new());
+    for (i, name) in names.iter().enumerate() {
+        let (copy, read) = (quote_literal(&format!("{head}_{i}")), format!("coalesce(current_setting({}, true), '')", quote_literal(name)));
+        write!(changed, " OR current_setting({copy}, true) IS DISTINCT FROM {read}").expect("fmt::Write for String never fails");
+        writeln!(kept, "        demesne_set := set_config({copy}, {read}, true);").expect("fmt::Write for String never fails");
+    }
+    (changed, kept)
+}
+
+pub(crate) fn memo_heads(mut fns: Vec<GenFn>, schema: &str) -> Vec<GenFn> {
     let texts: Vec<String> = fns.iter().map(GenFn::create_sql).collect();
-    let heads: Vec<Option<String>> = (0..fns.len()).map(|i| fns[i].body.contains(MEMO_HEAD).then(|| memo_head(&fns, &texts, i))).collect();
+    let heads: Vec<Option<(String, String)>> = (0..fns.len())
+        .map(|i| {
+            fns[i].body.contains(MEMO_HEAD_CHANGED).then(|| {
+                let memo = memo_setting(schema, &fns[i].name).expect("a function whose body keeps a memo has a plain memo setting");
+                memo_head(&settings_reached(&fns, &texts, i), &format!("{memo}_head"))
+            })
+        })
+        .collect();
     for (f, head) in fns.iter_mut().zip(heads) {
-        if let Some(head) = head {
-            f.body = f.body.replace(MEMO_HEAD, &head);
+        if let Some((changed, kept)) = head {
+            f.body = f.body.replace(MEMO_HEAD_CHANGED, &changed).replace(MEMO_HEAD_KEPT, &kept);
         }
     }
     fns
@@ -244,12 +258,12 @@ BEGIN
       WHEN strpos(coalesce(current_setting({once}, true), ''), chr(2) || p_statement || chr(3)) > 0 THEN true
       ELSE length(set_config({once}, left(chr(2) || p_statement || chr(3) || coalesce(current_setting({once}, true), ''), {MEMO_ONCE_BYTES}), true)) < 0
     END) THEN
-      demesne_head := chr(1) || statement_timestamp()::text || {MEMO_HEAD};
-      IF current_setting({head_setting}, true) IS DISTINCT FROM demesne_head OR left(demesne_dir, 1) <> chr(4) THEN
+      demesne_head := statement_timestamp()::text;
+      IF current_setting({head_setting}, true) IS DISTINCT FROM demesne_head{MEMO_HEAD_CHANGED} OR left(demesne_dir, 1) <> chr(4) THEN
         demesne_dir := chr(4) || '0';
         demesne_at := 0;
         demesne_set := set_config({head_setting}, demesne_head, true);
-      END IF;
+{MEMO_HEAD_KEPT}      END IF;
       IF demesne_at = 0 THEN
         demesne_next := substr(demesne_dir, 2, 1);
         demesne_at := strpos(demesne_dir, chr(5) || demesne_next);
@@ -492,7 +506,8 @@ impl<'a> Sql<'a> {
             return Ok(Vec::new());
         }
         let asking = if level < below { *self } else { self.asking_within_its_statement() };
-        let (arms, memo_arms) = asking.composition_arms(obj, r, vc, virt, level, upper)?;
+        let hoist = Hoist::default();
+        let (arms, memo_arms) = asking.composition_arms((obj, r, vc), virt, (level, upper), &hoist)?;
         if arms.is_empty() {
             return Err(format!("object {} composition relation {}: object has no cascadable @rls verb predicate", quote(&obj.name), quote(&r.name)));
         }
@@ -503,7 +518,7 @@ impl<'a> Sql<'a> {
         }
         let required: Vec<String> = params.iter().map(|p| format!("{} IS NULL", p.name)).collect();
         let schema = self.s.definer_schema();
-        let setting = (crate::remembered::plain(schema) && crate::remembered::plain(&name)).then(|| format!("demesne.{schema}.{name}.memo"));
+        let setting = memo_setting(schema, &name);
         let body = memo_body(setting.as_deref(), &required, &memo_arms);
         let passed: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let earlier = GenFn {
@@ -530,12 +545,10 @@ impl<'a> Sql<'a> {
 
     fn composition_arms(
         &self,
-        obj: &'a Object,
-        r: &'a Relation,
-        vc: &ViaComposition,
+        (obj, r, vc): (&'a Object, &'a Relation, &ViaComposition),
         virt: &Virtual,
-        level: usize,
-        upper: bool,
+        (level, upper): (usize, bool),
+        hoist: &Hoist,
     ) -> R<(Vec<DefinerArm>, Vec<MemoArm>)> {
         let follows = vc.path.is_some() && level > 0;
         let judge = self.judged(level.checked_sub(1), upper);
@@ -555,17 +568,18 @@ impl<'a> Sql<'a> {
             if pred.is_empty() {
                 continue;
             }
-            let admits_of =
-                |ancestor: &str| format!("EXISTS (SELECT 1 FROM {} WHERE {}.{} = {ancestor} AND ({pred}){possibly})", obj.table, obj.table, obj.pk());
-            let admits = admits_of(&format!("e.{}", vc.parent_col));
+            let admits_of = |pred: &str, ancestor: &str| {
+                format!("EXISTS (SELECT 1 FROM {} WHERE {}.{} = {ancestor} AND ({pred}){possibly})", obj.table, obj.table, obj.pk())
+            };
+            let admits = admits_of(&pred, &format!("e.{}", vc.parent_col));
             let path_col = vc.path.as_ref().map(|path| path_col((obj, r), path, op)).transpose()?;
-            let path_of = |key: &str| -> R<Option<String>> {
+            let path_of = |judge: Sql<'_>, key: &str| -> R<Option<String>> {
                 match &vc.path {
-                    Some(path) => self.judged(None, upper).path_node((obj, r), &path.along, key, (level, op), virt).map(Some),
+                    Some(path) => judge.path_node((obj, r), &path.along, key, (level, op), virt).map(Some),
                     None => Ok(None),
                 }
             };
-            let reached = match path_of(&format!("e.{}::text", path_col.unwrap_or_default()))? {
+            let reached = match path_of(self.judged(None, upper), &format!("e.{}::text", path_col.unwrap_or_default()))? {
                 Some(path) => format!("CASE WHEN {admits} THEN ({path}) ELSE false END"),
                 None => admits,
             };
@@ -580,8 +594,19 @@ impl<'a> Sql<'a> {
                     "SELECT e.{} AS demesne_ancestor{selected_path} FROM {} e WHERE e.{} = p_{}_id{kind_filter}",
                     vc.parent_col, vc.table, vc.child_col, obj.name
                 ),
-                admits: admits_of(&format!("{ROUTE}.demesne_ancestor")),
-                path: path_of(&format!("{ROUTE}.demesne_path"))?,
+                admits: if never {
+                    admits_of(&pred, &format!("{ROUTE}.demesne_ancestor"))
+                } else {
+                    let judge = judge.hoisting(hoist);
+                    hoist.once_a_statement(|| Ok::<_, String>(admits_of(&judge.op_predicate(&base, op, virt)?, &format!("{ROUTE}.demesne_ancestor"))))?
+                },
+                path: match &vc.path {
+                    Some(_) => {
+                        let judge = self.judged(None, upper).hoisting(hoist);
+                        Some(hoist.once_a_statement(|| path_of(judge, &format!("{ROUTE}.demesne_path")).map(Option::unwrap_or_default))?)
+                    }
+                    None => None,
+                },
             });
         }
         Ok((arms, memo_arms))

@@ -313,7 +313,8 @@ impl Sql<'_> {
 
     #[must_use]
     pub fn id_claim_set(&self, key: &str) -> String {
-        format!("ARRAY(SELECT e{} FROM jsonb_array_elements_text({}::jsonb) e)", self.s.id_cast(), self.claim(key))
+        let set = format!("ARRAY(SELECT e{} FROM jsonb_array_elements_text({}::jsonb) e)", self.s.id_cast(), self.claim(key));
+        self.taken(set, &format!("{}[]", self.s.id_type()))
     }
 
     /// Returns the SQL that reads the caller's claim `key` as an identifier, reading an unset or
@@ -945,9 +946,9 @@ impl Sql<'_> {
         Ok(vec![match &scope.source {
             DeclaredSource::Table { .. } => decided,
             DeclaredSource::Setting(name) if self.bounds_above() => {
-                format!("(jsonb_typeof({}) IS DISTINCT FROM 'object' OR {decided})", declared_setting(name))
+                format!("(jsonb_typeof({}) IS DISTINCT FROM 'object' OR {decided})", self.declared_setting(name))
             }
-            DeclaredSource::Setting(name) => format!("jsonb_typeof({}) IS NOT DISTINCT FROM 'object' AND {decided}", declared_setting(name)),
+            DeclaredSource::Setting(name) => format!("jsonb_typeof({}) IS NOT DISTINCT FROM 'object' AND {decided}", self.declared_setting(name)),
         }])
     }
 
@@ -956,7 +957,7 @@ impl Sql<'_> {
         match &scope.source {
             DeclaredSource::Setting(name) => {
                 let fields: Vec<String> = columns.iter().map(|c| format!("{c} text")).collect();
-                format!("jsonb_to_recordset({} -> {ELEMENT}) AS {SLOT}({})", declared_setting(name), fields.join(", "))
+                format!("jsonb_to_recordset({} -> {ELEMENT}) AS {SLOT}({})", self.declared_setting(name), fields.join(", "))
             }
             DeclaredSource::Table { table, key_col } if !self.reads_per_call() => {
                 format!("{}.{}({ELEMENT}) AS {SLOT}", self.s.definer_schema(), declared_fn(table, key_col))
@@ -1013,6 +1014,7 @@ impl Sql<'_> {
             reads: Reads::PerStatement,
             borrow: Borrow::ByDefiner,
             asks: if self.asks == Asks::WithinStatement { Asks::WithinStatement } else { Asks::PerCall },
+            hoist: self.hoist,
         }
     }
 
@@ -1025,7 +1027,12 @@ impl Sql<'_> {
     }
 
     pub(crate) fn held_sql(&self, value: &str, claim: &str) -> String {
-        format!("{value} = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text({}::jsonb) e))", self.claim(claim))
+        let held = format!("ARRAY(SELECT e FROM jsonb_array_elements_text({}::jsonb) e)", self.claim(claim));
+        format!("{value} = ANY({})", self.taken(held, "text[]"))
+    }
+
+    fn declared_setting(&self, name: &str) -> String {
+        self.taken(format!("(SELECT NULLIF(current_setting({}, true), '')::jsonb)", quote_literal(&format!("{DECLARED_SETTINGS}.{name}"))), "jsonb")
     }
 
     pub(crate) fn clear_of_sql(&self, value: &str, claim: &str) -> String {
@@ -1771,10 +1778,6 @@ pub(crate) fn conditions_fn(obj: &Object, r: &Relation) -> String {
 
 pub(crate) fn nearest_own_fn(lookup: &str) -> String {
     format!("{lookup}_own")
-}
-
-fn declared_setting(name: &str) -> String {
-    format!("(SELECT NULLIF(current_setting({}, true), '')::jsonb)", quote_literal(&format!("{DECLARED_SETTINGS}.{name}")))
 }
 
 fn conjuncts(kids: &[PermNode], frags: &[Vec<String>]) -> Vec<String> {

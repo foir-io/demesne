@@ -12,6 +12,7 @@ mod dispatch;
 mod error;
 mod files;
 mod genfn;
+mod hoist;
 mod manifest;
 mod remembered;
 mod rls;
@@ -48,6 +49,7 @@ pub struct Sql<'a> {
     reads: Reads,
     borrow: Borrow,
     asks: Asks,
+    hoist: Option<&'a hoist::Hoist>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +94,7 @@ impl<'a> Sql<'a> {
             reads: Reads::PerStatement,
             borrow: Borrow::ByDefiner,
             asks: Asks::PerCall,
+            hoist: None,
         }
     }
 
@@ -101,6 +104,20 @@ impl<'a> Sql<'a> {
 
     pub(crate) fn reads_per_call(&self) -> bool {
         self.reads == Reads::PerCall
+    }
+
+    pub(crate) fn hoisting<'h>(&self, hoist: &'h hoist::Hoist) -> Sql<'h>
+    where
+        'a: 'h,
+    {
+        Sql { hoist: Some(hoist), ..*self }
+    }
+
+    fn taken(&self, read: String, ty: &str) -> String {
+        match self.hoist {
+            Some(hoist) if !self.reads_per_call() => hoist.read(read, ty),
+            _ => read,
+        }
     }
 }
 

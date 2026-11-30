@@ -1,3 +1,5 @@
+mod hoisted;
+
 use demesne_emit_sql::{Execute, GenFn, Language, Sql};
 
 const HEAD: &str = "topology { level estate }\nsubject member { anchor estate; reach self; identifies sub; roles none }\n";
@@ -26,7 +28,7 @@ fn compiled(src: &str) -> Result<(String, Vec<GenFn>), String> {
         claims(&using),
         defs.into_iter()
             .map(|d| GenFn {
-                body: claims(&d.body),
+                body: claims(&hoisted::plain(&d.body)),
                 arms: d.arms.into_iter().map(|a| demesne_emit_sql::DefinerArm { body: claims(&a.body), ..a }).collect(),
                 ..d
             })

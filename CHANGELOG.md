@@ -1,5 +1,61 @@
 # Changelog
 
+## v9.2.1
+
+Within each of its judgments, a chain's function reads a `request.<name>`
+setting, or the claims' held-rules list, once, however many times the judgment
+names it. Postgres evaluates each read of a setting in a statement on its own,
+so an element's slots, asked three times in an ancestor's check and again in a
+hop's, were parsed each time a judgment reached them, at a cost that grows with
+the setting's size. A read a judgment names more than once is now a
+`MATERIALIZED` common table expression of that statement: Postgres evaluates it
+the first time the judgment reaches it, and not at all if it never does. A read
+named once stays where it is. So a judgment reads nothing it would not have read
+before and raises only where it did, and a rule that admits on an early branch
+still never parses a setting its later branches ask. The claims' own fields are
+read inline as before, and the policies are unchanged; only the chains'
+functions are.
+
+The memo head compares each setting with a copy it keeps. 9.1.0 kept the memo's
+answers with the exact text of the claims, of each `request.<name>` setting the
+rule reads, and of the statement's start time, joined into one string that every
+call built and compared, even a call the memo answered, at a cost that grew with
+every byte of the claims and the settings. `.memo_head` now holds the start
+time, and `.memo_head_0` onwards a copy of each setting, which each call
+compares with the setting. The rule is 9.1.0's: a change to any of them, even
+within a statement, starts the memo again, and the copies are taken afresh.
+
+Measured on a development machine over 3000 rows a cell, 9.2.0 against this
+release, median of five interleaved runs (three for the update), µs a row, on a
+rule that admits by ownership first and by an element's slots after. With the
+claims at 340 characters and the settings at 2,724: a list read where each row
+has its own ancestor, one hop away, 121.7 and 73.6; its own middle row, two hops
+away, 245.7 and 146.5; its own lender, 139.4 and 101.2; rows sharing three
+ancestors 15.8 and 12.0, three middle rows 18.0 and 13.8; rows whose ancestor
+admits by ownership 29.9 and 26.3; an update through a middle hop where each row
+has its own middle row 1,576 and 867. With the claims at 756 characters and the
+settings at 3,569, the same reads 155.4 and 92.2, 302.3 and 174.1, 169.6 and
+113.2, 17.4 and 11.7, 19.4 and 13.3, 34.4 and 29.6, and the update 2,134 and
+1,144; at 1,406 and 6,819 characters, 259.0 and 138.8, 502.7 and 259.3, 269.9
+and 157.6, 22.8 and 12.5, 25.0 and 14.5, 45.8 and 36.3, and the update 3,285 and
+1,524. With the smallest claims and settings, 116 and 329 characters: 49.9 and
+43.9, 99.6 and 88.7, 70.3 and 64.8, 11.1 and 10.3, 12.4 and 12.2, 22.5 and 23.0,
+and the update 736 and 651.
+
+`read_once_pg` installs the chains as emitted and with every read where the
+judgment names it, as 9.2.0 had them, and compares each answer and each error
+over eleven settings, the claims as issued, not JSON, empty or unset, a
+`rules_held` that is a string, an object or broken JSON, no `sub`, and a setting
+that is not JSON, an array or unset, for the policy's read and change and for
+every chain function called directly, among them routes whose ancestor admits by
+ownership before any setting is read. `memo_pg` now changes the claims back and
+forth within one statement, row by row, and passes one token in two statements
+with a share removed between them; its test of a change within a statement makes
+the change after the memo is set up, on a token's second call. `read_once`
+checks that a judgment names no setting twice outside its common table
+expression and keeps only those it names twice, and that the head compares
+every setting a chain's function reads.
+
 ## v9.2.0
 
 A hop names the composition it takes as followed. `@holds_at(<record column>,

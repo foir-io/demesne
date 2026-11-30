@@ -1610,24 +1610,41 @@ doing for every call. Triggers are not functions of this kind and set no plan
 mode.
 
 The answers live in transaction-local settings named after the function:
-`demesne.<definers schema>.<function>.memo` and `.memo_head`, eight slots for
-ancestors, `.memo_0` to `.memo_7`, and, where a route has a path, eight for
-paths, `.memo_p0` to `.memo_p7`, beside `.memo_once`, which notes the tokens
-asked once in at most 512 bytes. That is a fixed set of names however many
-statements run, which matters because a session never frees a setting's name.
-Each slot holds one token's answers, at most 64. A new token takes the next slot
-in turn, so the eight cover the call sites one statement asks: an update asks
-its edit rule's composition and its read rule's, in its check as well as its
-filter. A token whose first 64 ancestors are never asked twice stops keeping
-ancestors, and one whose first 64 paths are never asked twice stops keeping
-paths, each for the rest of its statement; one that keeps neither stops asking
-the memo. The answers are kept with the exact text of the claims, of each
-`request.<name>` setting the rule reads, and of the statement's start time; if
-any of them changes, even within a statement, the memo starts again. Postgres
+`demesne.<definers schema>.<function>.memo`; `.memo_head`, which holds the
+statement's start time, and `.memo_head_0` onwards, a copy of each claims or
+`request.<name>` setting the rule reads, in the order of their names; eight
+slots for ancestors, `.memo_0` to `.memo_7`, and, where a route has a path,
+eight for paths, `.memo_p0` to `.memo_p7`, beside `.memo_once`, which notes the
+tokens asked once in at most 512 bytes. That is a fixed set of names however
+many statements run, which matters because a session never frees a setting's
+name. Each slot holds one token's answers, at most 64. A new token takes the
+next slot in turn, so the eight cover the call sites one statement asks: an
+update asks its edit rule's composition and its read rule's, in its check as
+well as its filter. A token whose first 64 ancestors are never asked twice stops
+keeping ancestors, and one whose first 64 paths are never asked twice stops
+keeping paths, each for the rest of its statement; one that keeps neither stops
+asking the memo. The answers are kept with the exact text of the claims, of each
+`request.<name>` setting the rule reads, and of the statement's start time: each
+call compares every setting with its copy, and if any of them changes, even
+within a statement, the memo starts again and takes its copies afresh. Postgres
 runs the function in no parallel worker, since it is labelled PARALLEL UNSAFE,
 as every function demesne emits is. A definers schema or function whose name is
 not in lower case keeps no memo, since a setting's name is folded to lower case
 and two such names could meet.
+
+Within each of its judgments, a chain's function reads a `request.<name>`
+setting, or a held-rules list from the claims, once, however many times the
+judgment names it. Postgres evaluates each read of a setting in a statement on
+its own, so a judgment that asks an element's slots three times, and a hop's
+judgment that asks them again for each hop, parsed the setting each time it
+reached it, at a cost that grows with the setting's size. A read the judgment
+names more than once is now a `MATERIALIZED` common table expression of that
+statement, which Postgres evaluates the first time the judgment reaches it and
+not at all if it never does; a read named once stays where it is. So a judgment
+reads nothing it would not have read before, raises only where it did, and a
+rule that admits on its first branch never parses a setting its later branches
+ask. The claims' own fields are read inline as before, and the policies are
+unchanged.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it

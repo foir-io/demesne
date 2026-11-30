@@ -1,6 +1,7 @@
 use postgres::{Client, NoTls, Transaction};
 
 const CALLER: &str = "demesne_memo_caller";
+const HEAD_COPIES: usize = 4;
 const ANN: &str = "{\"sub\":\"ann\",\"estate_id\":\"e1\",\"rules_held\":[\"read.own\",\"read.lend\"]}";
 const BOB: &str = "{\"sub\":\"bob\",\"estate_id\":\"e1\",\"rules_held\":[\"read.own\",\"read.lend\"]}";
 const SLOTS: &str = "{\"read.own\":[{\"role\":\"require\",\"kind\":\"owner\",\"param\":\"\"},{\"role\":\"require\",\"kind\":\"edge\",\"param\":\"\"}],\"read.lend\":[{\"role\":\"require\",\"kind\":\"lend\",\"param\":\"f1\"}]}";
@@ -113,6 +114,7 @@ fn settings_memory(tx: &mut Transaction<'_>) -> i64 {
 fn memo_bytes(tx: &mut Transaction<'_>, at: &Installed) -> i64 {
     let names: Vec<String> = [at.memo(), format!("{}_head", at.memo())]
         .into_iter()
+        .chain((0..HEAD_COPIES).map(|copy| format!("{}_head_{copy}", at.memo())))
         .chain((0..8).flat_map(|slot| [format!("{}_{slot}", at.memo()), format!("{}_p{slot}", at.memo())]))
         .chain([format!("{}_once", at.memo())])
         .collect();
@@ -166,7 +168,10 @@ fn the_memo_holds_a_fixed_set_of_settings_and_a_bounded_map_however_many_stateme
 fn switching(db: &mut Client, at: &Installed, switch: &str) -> i64 {
     let mut tx = db.transaction().expect("a transaction");
     as_caller(&mut tx, ANN, SLOTS);
-    let n = count(&mut tx, &format!("SELECT count(*) FROM (SELECT id, {switch} FROM {}.docs WHERE id LIKE 'd%') AS read_through", at.rows));
+    let n = count(
+        &mut tx,
+        &format!("SELECT count(*) FROM (SELECT id, CASE WHEN id >= 'd000002' THEN {switch} END FROM {}.docs WHERE id LIKE 'd%') AS read_through", at.rows),
+    );
     tx.rollback().expect("rollback");
     n
 }
@@ -179,19 +184,56 @@ fn every_input_the_judgment_reads_is_in_the_key_so_a_change_within_a_statement_c
     assert_eq!(switching(&mut db, &at, "1"), 40, "ann reads every borrower through the one ancestor");
     assert_eq!(
         switching(&mut db, &at, &format!("set_config('request.jwt.claims', '{BOB}', true)")),
-        1,
-        "after the first row the claims are bob's, and bob reads no ancestor"
+        2,
+        "after the second row, once the memo is kept, the claims are bob's, and bob reads no ancestor"
     );
     assert_eq!(
         switching(&mut db, &at, &format!("set_config('request.rule_slots', '{NOBODY}', true)")),
-        1,
-        "after the first row the ancestor's rule requires a slot nobody fills"
+        2,
+        "after the second row, once the memo is kept, the ancestor's rule requires a slot nobody fills"
     );
     let forged = format!(
-        "set_config('demesne.{0}.doc_shared_keyed.own', 'bob', true), set_config('demesne.{0}.doc_shared_keyed.seen', current_setting('request.jwt.claims'), true)",
+        "set_config('demesne.{0}.doc_shared_keyed.own', 'bob', true) || set_config('demesne.{0}.doc_shared_keyed.seen', current_setting('request.jwt.claims'), true)",
         at.auth
     );
     assert_eq!(switching(&mut db, &at, &forged), 40, "a binding setting changes no answer the rule asks, since the rule asks only for the caller's own claim");
+    at.remove(&mut db);
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn claims_that_change_and_change_back_within_a_statement_are_never_answered_from_what_another_caller_was_told() {
+    let mut db = connect();
+    let at = install(&mut db, "flip", 40, 1);
+    let mut tx = db.transaction().expect("a transaction");
+    as_caller(&mut tx, ANN, SLOTS);
+    let flipping = format!(
+        "SELECT sum((SELECT count(*) FROM {}.docs WHERE docs.id = 'd' || lpad(turn.g::text, 6, '0') AND turn.claims IS NOT NULL))::bigint FROM (SELECT g, set_config('request.jwt.claims', CASE WHEN g % 2 = 1 THEN '{ANN}' ELSE '{BOB}' END, true) AS claims FROM generate_series(1, 40) g OFFSET 0) AS turn",
+        at.rows
+    );
+    let read = count(&mut tx, &flipping);
+    let copies: Vec<String> = (0..HEAD_COPIES).map(|copy| format!("coalesce(current_setting('{}_head_{copy}', true), '')", at.memo())).collect();
+    let kept: String = tx.query_one(&format!("SELECT {}", copies.join(" || '|' || ")), &[]).expect("the copies").get(0);
+    tx.rollback().expect("rollback");
+    assert_eq!(read, 20, "ann reads her borrower on every odd row and bob nothing on every even one, though the memo was kept for both");
+    assert!(kept.starts_with(BOB), "the head keeps a copy of the claims the last answer was judged with: {kept:.120}");
+    at.remove(&mut db);
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn a_token_passed_again_in_a_later_statement_answers_as_that_statement_reads() {
+    let mut db = connect();
+    let at = install(&mut db, "again", 4, 1);
+    let mut tx = db.transaction().expect("a transaction");
+    as_caller(&mut tx, ANN, SLOTS);
+    let call = format!("{}.doc_composition_lent('d000001', 'read', 'f1', 'one-token')", at.auth);
+    let first: (bool, bool) = tx.query_one(&format!("SELECT {call}, {call}"), &[]).map(|r| (r.get(0), r.get(1))).expect("the first statement");
+    tx.batch_execute(&format!("RESET ROLE; DELETE FROM {}.doc_shares; SET LOCAL ROLE {CALLER};", at.rows)).expect("the share goes");
+    let later: bool = tx.query_one(&format!("SELECT {call}"), &[]).map(|r| r.get(0)).expect("a later statement");
+    tx.rollback().expect("rollback");
+    assert_eq!(first, (true, true), "ann reads the ancestor that lends the borrower, and the memo is kept on the second call");
+    assert!(!later, "a later statement passing the same token reads the share gone, not the answer kept for the first");
     at.remove(&mut db);
 }
 

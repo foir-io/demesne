@@ -441,7 +441,7 @@ impl Sql<'_> {
             f.table_schema = self.s.table_schema().to_string();
             f.id_type = self.s.id_type().to_string();
         }
-        Ok(order_by_calls(crate::chains::memo_heads(crate::chains::plans_kept(out, &self.chain_fns()))))
+        Ok(order_by_calls(crate::chains::memo_heads(crate::chains::plans_kept(out, &self.chain_fns()), self.s.definer_schema())))
     }
 
     pub(crate) fn adopter_callable(&self) -> BTreeSet<String> {
