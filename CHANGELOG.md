@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+A `mode` term inside a `some` term's brackets names the column `track
+visibility` records. Only a `mode` term at the top of a permission did, so a
+rule that moved its one `mode` term into the brackets of a `some`, where the row
+test is asked beside the element's, was refused for declaring `track
+visibility` without one. The column is still that of the first `mode` term at
+the top of a permission where there is one, so every specification that
+validated before tracks the column it tracked. A `mode` term inside `every` or
+`none` brackets names none: there a declared row's field of the same name is
+the column the term reads, not the row's.
+
 ## v9.3.0
 
 A chain's ancestor judgment starts only the plan of the arms it reaches.

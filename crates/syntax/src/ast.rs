@@ -525,9 +525,15 @@ impl Object {
         })
     }
 
+    /// Returns the column `track visibility` records: that of the first `mode` term at the top of a permission, else
+    /// of the first one inside a `some` term's brackets.
+    ///
+    /// A `mode` term inside `every` or `none` brackets is not looked at: a declared row's field of the same name would
+    /// be the column it reads there.
     #[must_use]
     pub fn mode_changelog_col(&self) -> Option<&str> {
-        self.perms.iter().find_map(|pm| pm.tree.leaves().into_iter().find_map(|t| t.mode_col()))
+        let first = |leaves: fn(&PermNode) -> Vec<&Term>| self.perms.iter().find_map(|pm| leaves(&pm.tree).into_iter().find_map(Term::mode_col));
+        first(PermNode::leaves).or_else(|| first(PermNode::leaves_in_somes))
     }
 }
 
@@ -916,6 +922,17 @@ impl PermNode {
             out.push(t);
             if let Some(body) = t.bracketed() {
                 out.extend(body.leaves_deep());
+            }
+        }
+        out
+    }
+
+    fn leaves_in_somes(&self) -> Vec<&Term> {
+        let mut out = Vec::new();
+        for t in self.leaves() {
+            out.push(t);
+            if let Some(scope) = t.some_scope() {
+                out.extend(scope.body.leaves_in_somes());
             }
         }
         out

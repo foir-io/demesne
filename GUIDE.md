@@ -790,6 +790,14 @@ that mode is open to everyone the term is scoped to, the mode column is what
 surface lets a row be set to. `@row` is none of those. It reads any column,
 changes nothing about how the object is tracked or shared, and only narrows.
 
+The column `track visibility` records is that of the first `mode` term at the
+top of a permission, or, where no permission has one there, of the first one
+inside a `some` term's brackets: `some r in tags prefix "read.s." ((mode
+visibility = "public") + owner)` names `visibility` as `mode visibility =
+"public"` at the top would. A `mode` term inside `every` or `none` brackets
+names none, since there a declared row's field of the same name is the column
+it reads.
+
 In the accessor listing a row term beside a relation narrows it exactly, as a
 `mode` conjunct does: the relation's principals are listed only on rows where
 the term holds. Beside a claim or another term that makes the listing
