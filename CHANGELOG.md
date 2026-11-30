@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v9.3.2
 
 The access surface finds an object's visibility where `track visibility` does.
 9.3.1 let a `mode` term inside a `some` term's brackets name the column the
