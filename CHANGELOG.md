@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v9.3.1
 
 A `mode` term inside a `some` term's brackets names the column `track
 visibility` records. Only a `mode` term at the top of a permission did, so a
