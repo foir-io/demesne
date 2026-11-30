@@ -54,6 +54,7 @@ pub struct Sql<'a> {
 enum Asks {
     PerCall,
     OncePerStatement,
+    WithinStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

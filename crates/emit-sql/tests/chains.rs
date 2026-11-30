@@ -562,10 +562,10 @@ fn a_write_chain_follows_the_read_chains_at_its_ancestors_and_a_read_chain_follo
         holds(
             write,
             &[
-                &format!("(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, '{access}', demesne_slot.param, NULL))"),
-                &format!("(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, '{access}', NULL))"),
+                &format!("(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, '{access}', demesne_slot.param, p_statement))"),
+                &format!("(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, '{access}', p_statement))"),
                 &format!(
-                    "demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend') AND (auth.doc_composition_lent_upper(docs.id, '{access}', demesne_slot.param, NULL)) OR (demesne_slot.kind = 'tree') AND (auth.doc_composition_under_upper(docs.id, '{access}', NULL))) IS NOT FALSE)"
+                    "demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend') AND (auth.doc_composition_lent_upper(docs.id, '{access}', demesne_slot.param, p_statement)) OR (demesne_slot.kind = 'tree') AND (auth.doc_composition_under_upper(docs.id, '{access}', p_statement))) IS NOT FALSE)"
                 ),
             ],
         );
@@ -575,9 +575,9 @@ fn a_write_chain_follows_the_read_chains_at_its_ancestors_and_a_read_chain_follo
     holds(
         upper,
         &[
-            "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent_upper(docs.id, 'write', demesne_slot.param, NULL))",
-            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under_upper(docs.id, 'write', NULL))",
-            "demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, NULL)) OR (demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'write', NULL))) IS TRUE)",
+            "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent_upper(docs.id, 'write', demesne_slot.param, p_statement))",
+            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under_upper(docs.id, 'write', p_statement))",
+            "demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, p_statement)) OR (demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'write', p_statement))) IS TRUE)",
         ],
     );
     for read in ["doc_composition_lent", "doc_composition_lent_upper", "doc_composition_under", "doc_composition_under_upper"] {
@@ -604,12 +604,34 @@ fn a_write_chain_s_hop_asks_what_its_some_is_and_ed_with_and_a_read_chain_s_hop_
         &[
             "WHERE demesne_element.v = demesne_hop.element AND starts_with(demesne_element.v, 'write.')",
             "AS demesne_element(v) WHERE starts_with(demesne_element.v, 'read.')",
-            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'write', NULL))",
-            "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, NULL))",
+            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'write', p_statement))",
+            "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, p_statement))",
         ],
     );
     lacks(&write, &["auth.doc_composition_under_write("]);
     let hops = write.matches(HOP).count();
     assert_eq!(write.matches("AS demesne_element(v) WHERE starts_with(demesne_element.v, 'read.')").count(), hops, "the read part is asked once a hop");
     lacks(&hop("doc_composition_under"), &["starts_with(demesne_element.v, 'write.')", "auth.doc_composition_"]);
+}
+
+#[test]
+fn a_chain_passes_its_own_statement_to_the_chains_it_follows_and_only_where_it_has_one() {
+    for nested in ["  nested 0", "  nested 1"] {
+        let (_, defs) = compiled(&kinds(nested)).unwrap_or_else(|e| panic!("{e}"));
+        for f in &defs {
+            let declares = f.params.iter().any(|p| p.name == "p_statement");
+            let texts = std::iter::once(f.body.as_str()).chain(f.arms.iter().map(|arm| arm.body.as_str()));
+            for text in texts {
+                assert!(declares || !text.contains("p_statement"), "{nested}: {} passes a statement it has none of", f.name);
+            }
+        }
+        let earlier = defs.iter().find(|f| f.name == "doc_composition_under_write" && f.params.len() == 2).expect("the earlier form");
+        holds(&earlier.body, &["auth.doc_composition_under_write(p_doc_id, p_access, NULL)"]);
+    }
+    let (_, defs) = compiled(&kinds("  nested 0")).unwrap_or_else(|e| panic!("{e}"));
+    holds(&named(&defs, "doc_composition_under_write").body, &["auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, p_statement)"]);
+    let (_, nested) = compiled(&kinds("  nested 1")).unwrap_or_else(|e| panic!("{e}"));
+    let top = &named(&nested, "doc_composition_under_write").body;
+    holds(top, &["auth.doc_composition_lent_0(docs.id, 'write', demesne_slot.param)"]);
+    lacks(top, &["auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, p_statement)"]);
 }

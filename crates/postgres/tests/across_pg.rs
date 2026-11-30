@@ -96,8 +96,23 @@ const SHARES: [(&str, &str, &str); 29] = [
 ];
 
 type Hop = (&'static str, &'static str, &'static str, &'static str);
+type Route = (&'static str, &'static str, &'static str, &'static str, &'static [Hop]);
 
-const ROUTES: [(&str, &str, &str, &str, &[Hop]); 21] = [
+struct World {
+    docs: &'static [(&'static str, &'static [&'static str])],
+    shares: &'static [(&'static str, &'static str, &'static str)],
+    routes: &'static [Route],
+}
+
+const GRID: World = World { docs: &DOCS, shares: &SHARES, routes: &ROUTES };
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kept {
+    OncePerStatement,
+    EachCallAlone,
+}
+
+const ROUTES: [Route; 21] = [
     ("project", "team", "lend", "f1", &[]),
     ("task", "project", "under", "", &[]),
     ("task", "team", "under", "", &[("project", "read.lend", "across", "f1")]),
@@ -126,7 +141,7 @@ struct Installed {
     auth: String,
 }
 
-fn install(db: &mut Client, tag: &str) -> Installed {
+fn install(db: &mut Client, tag: &str, world: &World, kept: Kept) -> Installed {
     let (rows, auth) = (format!("demesne_across_{tag}_rows"), format!("demesne_across_{tag}_auth"));
     let src = spec(&rows, &auth);
     let s = demesne_syntax::parse(&src).unwrap_or_else(|e| panic!("the spec parses: {e}\n{src}"));
@@ -147,27 +162,31 @@ fn install(db: &mut Client, tag: &str) -> Installed {
          RESET search_path;"
     ))
     .expect("fresh schemas and tables");
-    for stmt in [demesne_emit_sql::definers_sql(&defs), rls.enablement_sql(), rls.policy_sql(CALLER)] {
+    let policies = match kept {
+        Kept::OncePerStatement => rls.policy_sql(CALLER),
+        Kept::EachCallAlone => rls.policy_sql(CALLER).replace("(SELECT gen_random_uuid()::text)", "NULL"),
+    };
+    for stmt in [demesne_emit_sql::definers_sql(&defs), rls.enablement_sql(), policies] {
         db.batch_execute(&stmt).unwrap_or_else(|e| panic!("apply: {:?}", e.as_db_error().map(|d| (d.message(), d.where_()))));
     }
     db.batch_execute(&format!(
         "GRANT USAGE ON SCHEMA {rows}, {auth} TO {CALLER}; GRANT SELECT, UPDATE, DELETE ON {rows}.docs TO {CALLER}; SET search_path = {rows};"
     ))
     .expect("grants");
-    for (id, rules) in DOCS {
+    for (id, rules) in world.docs {
         let rules: Vec<String> = rules.iter().map(ToString::to_string).collect();
         db.execute("INSERT INTO docs VALUES ($1, 'e1', $2, 'first')", &[&id, &rules]).expect("a doc");
     }
     for (rule, role, kind, param) in SLOTS {
         db.execute("INSERT INTO rule_slots VALUES ($1, $2, $3, $4)", &[&rule, &role, &kind, &param]).expect("a slot");
     }
-    for (who, at, rule) in SHARES {
+    for (who, at, rule) in world.shares {
         db.execute("INSERT INTO doc_shares VALUES ($1, $2, $3)", &[&who, &at, &rule]).expect("a share");
     }
-    for (below, above, chain, field, hops) in ROUTES {
+    for (below, above, chain, field, hops) in world.routes {
         let route = format!("{chain}:{below}:{above}:{field}");
         db.execute("INSERT INTO doc_routes VALUES ($1, $2, $3, $4, $5)", &[&below, &above, &chain, &field, &route]).expect("a route");
-        for (at, rule, kind, field) in hops {
+        for (at, rule, kind, field) in *hops {
             db.execute("INSERT INTO route_hops VALUES ($1, $2, $3, $4, $5)", &[&route, at, rule, kind, field]).expect("a hop");
         }
     }
@@ -207,7 +226,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
 fn a_chain_reads_and_changes_across_the_other_kind_of_chain_as_the_rule_says() {
     let mut db = connect();
-    let at = install(&mut db, "grid");
+    let at = install(&mut db, "grid", &GRID, Kept::OncePerStatement);
     let want: [(&str, &str, &[&str]); 12] = [
         ("ann", "select", &["borrower", "held_back", "item", "lender", "low", "mid", "part", "piece", "project", "shelf", "task", "team", "top", "whole"]),
         ("ann", "update", &["lender", "low", "mid", "piece", "project", "shelf", "task", "team", "top"]),
@@ -246,4 +265,118 @@ fn a_chain_reads_and_changes_across_the_other_kind_of_chain_as_the_rule_says() {
         assert!(!reached(&mut db, who, op).contains(id), "{who} may not {op} {id}: {why}");
     }
     db.batch_execute(&format!("RESET search_path; DROP SCHEMA {} CASCADE; DROP SCHEMA {} CASCADE;", at.rows, at.auth)).expect("drop the schemas");
+}
+
+const STATEMENT_DOCS: [(&str, &[&str]); 9] = [
+    ("anchor", &["read.edge", "write.edge"]),
+    ("top", &["read.edge", "write.edge"]),
+    ("team", &["read.edge", "write.edge"]),
+    ("mid", &["read.lend", "write.tree"]),
+    ("p1", &["read.edge", "write.tree"]),
+    ("p2", &["read.edge", "write.tree"]),
+    ("p2z", &["read.edge", "write.edge"]),
+    ("p3", &["read.edge", "write.tree"]),
+    ("p4", &["read.edge", "write.tree"]),
+];
+
+const STATEMENT_SHARES: [(&str, &str, &str); 12] = [
+    ("ann", "anchor", "read.edge"),
+    ("ann", "anchor", "write.edge"),
+    ("ann", "top", "read.edge"),
+    ("ann", "top", "write.edge"),
+    ("ann", "team", "read.edge"),
+    ("ann", "team", "write.edge"),
+    ("ann", "p1", "read.edge"),
+    ("ann", "p2", "read.edge"),
+    ("ann", "p2z", "read.edge"),
+    ("ann", "p2z", "write.edge"),
+    ("ann", "p3", "read.edge"),
+    ("ann", "p4", "read.edge"),
+];
+
+const STATEMENT_ROUTES: [Route; 10] = [
+    ("mid", "team", "lend", "f1", &[]),
+    ("mid", "top", "under_write", "", &[]),
+    ("p1", "top", "under_write", "", &[("mid", "write.tree", "live", "")]),
+    ("p2", "top", "under_write", "", &[("mid", "write.tree", "live", "")]),
+    ("p3", "top", "under_write", "", &[("mid", "write.tree", "live", "")]),
+    ("p4", "top", "under_write", "", &[("mid", "write.tree", "live", "")]),
+    ("p1", "mid", "under_write", "", &[]),
+    ("p2", "mid", "under_write", "", &[]),
+    ("p3", "mid", "under_write", "", &[]),
+    ("p4", "mid", "under_write", "", &[]),
+];
+
+const STATEMENT: World = World { docs: &STATEMENT_DOCS, shares: &STATEMENT_SHARES, routes: &STATEMENT_ROUTES };
+
+type Act<'a> = (&'a str, &'a str, &'a str);
+type Outcome = Result<BTreeSet<String>, String>;
+
+fn written_by_one_statement(db: &mut Client, at: &Installed, (before, on, then): Act<'_>) -> Outcome {
+    let rows = &at.rows;
+    let mut tx = db.transaction().expect("a transaction");
+    tx.batch_execute(&format!(
+        "SET search_path = {rows}; {before}
+         CREATE TABLE acts (on_id text, what text);
+         INSERT INTO acts VALUES ('{on}', '{}');
+         CREATE FUNCTION acted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = {rows} AS $$
+         DECLARE a record;
+         BEGIN
+           FOR a IN SELECT what FROM acts WHERE on_id = NEW.id LOOP EXECUTE a.what; END LOOP;
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER acting BEFORE UPDATE ON docs FOR EACH ROW EXECUTE FUNCTION acted();",
+        then.replace('\'', "''")
+    ))
+    .unwrap_or_else(|e| panic!("{on}: {then}: {e}"));
+    tx.batch_execute(&format!("SET LOCAL ROLE {CALLER}")).expect("the caller role");
+    claims(&mut tx, "ann");
+    let sql = "UPDATE docs SET note = 'second' WHERE id = 'anchor' OR id LIKE 'p%' RETURNING id";
+    let got = tx
+        .query(sql, &[])
+        .map(|rows| rows.iter().map(|r| r.get(0)).collect())
+        .map_err(|e| e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_string()));
+    tx.rollback().expect("rollback");
+    got
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn a_statement_that_writes_access_the_chain_reads_while_it_writes_the_parts_answers_as_each_call_alone_would() {
+    let mut db = connect();
+    let kept = install(&mut db, "kept", &STATEMENT, Kept::OncePerStatement);
+    let alone = install(&mut db, "alone", &STATEMENT, Kept::EachCallAlone);
+    let all = set(&["anchor", "p1", "p2z", "p2", "p3", "p4"]);
+    let cases: [(Act<'_>, Outcome); 7] = [
+        (("", "p2z", "SELECT 1"), Ok(all.clone())),
+        (("", "p2z", "UPDATE docs SET rules_live = '{write.tree}' WHERE id = 'mid'"), Ok(all.clone())),
+        (("", "p2z", "DELETE FROM doc_routes WHERE below_id = 'mid' AND chain = 'lend'"), Ok(all.clone())),
+        (("", "p2z", "DELETE FROM doc_shares WHERE doc_id = 'team' AND rule = 'write.edge'"), Ok(all.clone())),
+        (("", "p2z", "DELETE FROM doc_shares WHERE doc_id = 'top' AND rule = 'write.edge'"), Ok(all.clone())),
+        (("", "p2z", "DELETE FROM doc_shares WHERE doc_id IN ('p3', 'p4')"), Ok(all.clone())),
+        (
+            ("DELETE FROM doc_shares WHERE doc_id = 'team' AND rule = 'write.edge';", "anchor", "INSERT INTO doc_shares VALUES ('ann', 'team', 'write.edge')"),
+            Ok(set(&["anchor", "p2z"])),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, want) in cases {
+        let (once, each) = (written_by_one_statement(&mut db, &kept, case), written_by_one_statement(&mut db, &alone, case));
+        if once != each || once != want {
+            wrong.push(format!("{case:?}: kept for the statement {once:?}, each call alone {each:?}, as the access stood {want:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a statement answers alike whether each judgment is kept for it or asked alone, and as the access stood when it began:\n{}",
+        wrong.join("\n")
+    );
+    let changing: i64 = db
+        .query_one(&format!("SELECT count(*) FROM pg_proc WHERE pronamespace = '{}'::regnamespace AND provolatile <> 's'", kept.auth), &[])
+        .expect("the functions' volatility")
+        .get(0);
+    assert_eq!(changing, 0, "every function reads the snapshot its statement began with, so an answer kept for the statement is the one a call alone gives");
+    for at in [kept, alone] {
+        db.batch_execute(&format!("RESET search_path; DROP SCHEMA {} CASCADE; DROP SCHEMA {} CASCADE;", at.rows, at.auth)).expect("drop the schemas");
+    }
 }

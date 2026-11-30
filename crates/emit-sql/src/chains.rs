@@ -10,6 +10,7 @@ use demesne_model::conditional::{ELEMENT, SLOT, row_term_sql};
 
 pub(crate) const HOP: &str = "demesne_hop";
 pub(crate) const STATEMENT: &str = "(SELECT gen_random_uuid()::text)";
+pub(crate) const OWN_STATEMENT: &str = "p_statement";
 const MEMO_HEAD: &str = "__demesne_memo_head__";
 const MEMO_SLOTS: usize = 8;
 const MEMO_ENTRIES: usize = 64;
@@ -490,7 +491,8 @@ impl<'a> Sql<'a> {
         if !defs.claim(&name) {
             return Ok(Vec::new());
         }
-        let (arms, memo_arms) = self.composition_arms(obj, r, vc, virt, level, upper)?;
+        let asking = if level < below { *self } else { self.asking_within_its_statement() };
+        let (arms, memo_arms) = asking.composition_arms(obj, r, vc, virt, level, upper)?;
         if arms.is_empty() {
             return Err(format!("object {} composition relation {}: object has no cascadable @rls verb predicate", quote(&obj.name), quote(&r.name)));
         }
