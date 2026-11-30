@@ -1476,9 +1476,13 @@ impl Parser {
         self.expect(Tok::Comma)?;
         let element = self.ident()?;
         let slot = if self.accept_kw("slot") { Some(self.ident()?) } else { None };
+        let given = if self.accept_kw("given") { Some(self.ident()?) } else { None };
         let op = if self.accept_kw("for") { Some(self.ident()?) } else { None };
         self.expect(Tok::RParen)?;
-        Ok(Builtin::HoldsAt { record, element, slot, op })
+        Ok(match given {
+            Some(given) => Builtin::HoldsAtGiven { record, element, slot, given, op },
+            None => Builtin::HoldsAt { record, element, slot, op },
+        })
     }
 
     fn parse_term_holds(&mut self) -> PResult<Builtin> {

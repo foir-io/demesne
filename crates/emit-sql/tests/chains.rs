@@ -443,3 +443,93 @@ fn the_manifest_names_the_policy_under_the_form_it_calls_and_none_under_the_earl
     assert!(asked.contains(&"docs_select".to_string()), "the policy calls the form taking the statement token: {asked:?}");
     assert!(policies(&format!("{lent}(text, text, text)")).is_empty(), "no policy calls the earlier form, which only passes NULL to the later one");
 }
+
+fn across(nested: &str, lent_hop: &str, under_hop: &str) -> String {
+    let hops = |key: &str, own: &str, other: &str| {
+        format!(
+            "(every h in doc_trail_hops({key}) ((@slot(kind, \"claim\") and @slot(rule held rules_held)) + (@slot(kind, \"live\") and {own}) + (@slot(kind, \"across\") and {other})))"
+        )
+    };
+    format!(
+        "{HEAD}object doc {{\n  table docs\n  scoped estate\n{nested}\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation lent: member via composition doc_lends(borrower_id, lender_id) slot field from param path trail along {}\n  relation under: member via composition doc_tree(below_id, above_id) path seen along {}\n  permission view = some r in rules_live held rules_held (every s in rule_slots(rule) where role = \"require\" ((@slot(kind, \"edge\") and shared) + (@slot(kind, \"lend\") and lent) + (@slot(kind, \"tree\") and under))) @rls maps select\n}}\n",
+        hops("trail", "@holds_at(doc_id, rule slot field)", lent_hop),
+        hops("seen", "@holds_at(doc_id, rule)", under_hop),
+    )
+}
+
+const LENT_GIVEN: &str = "@holds_at(doc_id, rule slot field given lent for select)";
+const UNDER_GIVEN: &str = "@holds_at(doc_id, rule given under)";
+
+fn across_hop<'a>(defs: &'a [GenFn], name: &str) -> &'a str {
+    let (_, along) = own_and_hop(defs, name);
+    between(along, "(demesne_slot.kind = 'across') AND (", " AS demesne_hop)")
+}
+
+#[test]
+fn a_hop_names_the_composition_it_takes_as_followed() {
+    let src = across("  nested 1", UNDER_GIVEN, LENT_GIVEN);
+    let s = demesne_syntax::parse(&src).expect("parses");
+    let demesne_syntax::Repr::Composition(vc) = &s.objects[0].relations[2].repr else { panic!("a composition") };
+    let along = vc.path.as_ref().expect("a path").along.display();
+    assert!(along.ends_with(&format!("@slot(kind, \"across\") and {LENT_GIVEN})")), "{along}");
+    let (_, defs) = compiled(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+
+    let tree_by_lend = across_hop(&defs, "doc_composition_under");
+    holds(
+        tree_by_lend,
+        &[
+            "demesne_hop.slot IS NULL THEN NULL",
+            "(demesne_slot.kind = 'lend') AND ((demesne_slot.param = demesne_hop.slot OR auth.doc_composition_lent_0(docs.id, 'read', demesne_slot.param)))",
+            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under_0(docs.id, 'read'))",
+            "demesne_slot.field AS slot",
+        ],
+    );
+    let lend_by_tree = across_hop(&defs, "doc_composition_lent");
+    holds(
+        lend_by_tree,
+        &["(demesne_slot.kind = 'tree') AND (true)", "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent_0(docs.id, 'read', demesne_slot.param))"],
+    );
+    lacks(lend_by_tree, &["demesne_hop.slot", "demesne_slot.param = demesne_hop"]);
+
+    let (_, lowest) = compiled(&across("  nested 0", UNDER_GIVEN, LENT_GIVEN)).expect("compiles");
+    let tree_by_lend = across_hop(&lowest, "doc_composition_under");
+    holds(tree_by_lend, &["(demesne_slot.kind = 'lend') AND (demesne_slot.param = demesne_hop.slot)"]);
+    lacks(tree_by_lend, &["demesne_slot.kind = 'tree'", "auth.doc_composition"]);
+    let lend_by_tree = across_hop(&lowest, "doc_composition_lent");
+    holds(lend_by_tree, &["(demesne_slot.kind = 'tree') AND (true)"]);
+    lacks(lend_by_tree, &["demesne_slot.kind = 'lend'", "auth.doc_composition"]);
+}
+
+#[test]
+fn a_hop_given_a_composition_is_refused_unless_it_names_a_path_composition_of_the_object_by_its_slot() {
+    let unpathed = across("  nested 0", UNDER_GIVEN, LENT_GIVEN).replace(" path seen along ", " ").replacen(
+        "(every h in doc_trail_hops(seen) ((@slot(kind, \"claim\") and @slot(rule held rules_held)) + (@slot(kind, \"live\") and @holds_at(doc_id, rule)) + (@slot(kind, \"across\") and @holds_at(doc_id, rule slot field given lent for select))))",
+        "",
+        1,
+    );
+    let cases = [
+        ("an unknown relation", across("  nested 0", "@holds_at(doc_id, rule given over)", LENT_GIVEN), "object \"doc\" has no relation \"over\""),
+        (
+            "a relation that is no composition",
+            across("  nested 0", "@holds_at(doc_id, rule given shared)", LENT_GIVEN),
+            "relation \"shared\" is not a composition",
+        ),
+        ("a composition with no path", unpathed, "composition \"under\" declares no `path`"),
+        (
+            "a slot-bound composition given with no slot",
+            across("  nested 0", UNDER_GIVEN, "@holds_at(doc_id, rule given lent for select)"),
+            "composition \"lent\" binds slot \"field\", so a hop says which slot it follows",
+        ),
+        (
+            "a slot named for a composition that binds none",
+            across("  nested 0", "@holds_at(doc_id, rule slot field given under)", LENT_GIVEN),
+            "but composition \"under\" binds no slot for a hop to name",
+        ),
+    ];
+    for (what, src, want) in cases {
+        let err = compiled(&src).map(|(using, _)| using).expect_err(what);
+        assert!(err.contains(want), "{what}: {err}");
+    }
+    compiled(&across("  nested 0", "@holds_at(doc_id, rule slot field given lent)", "@holds_at(doc_id, rule given under)"))
+        .expect("each composition may name itself, as a hop with no `given` does");
+}

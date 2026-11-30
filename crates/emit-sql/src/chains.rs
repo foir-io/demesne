@@ -588,7 +588,8 @@ impl<'a> Sql<'a> {
             bound.push(format!("{SLOT}.{col} AS slot"));
             absent.push(format!("{HOP}.slot IS NULL"));
         }
-        let judge = Sql { given: Some((r.name.as_str(), level == 0)), binds: Binds::HopRow, ..self.judged(level.checked_sub(1), self.bounds_above()) };
+        let given = t.holds_at_given().unwrap_or(r.name.as_str());
+        let judge = Sql { given: Some((given, level == 0)), binds: Binds::HopRow, ..self.judged(level.checked_sub(1), self.bounds_above()) };
         let holds = judge.evaluator_body(obj, pm, virt)?;
         Ok(format!("(SELECT CASE WHEN {} THEN NULL ELSE {holds} END FROM (SELECT {}) AS {HOP})", absent.join(" OR "), bound.join(", ")))
     }
