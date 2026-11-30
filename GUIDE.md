@@ -1334,6 +1334,42 @@ whatever Postgres's cost estimates would make of a conjunction. Inside a
 `not` the brackets are `IS NOT FALSE`, as wherever a negation meets what
 cannot be decided.
 
+Each `some` is a scan of its column of its own, and arms that each write `some
+r in <column>` scan it once each, in the order they compile: a row only the
+last of them admits pays for every scan before it. One `some` whose brackets
+join the arms by `+` scans the column once:
+
+```demesne
+permission view = some r in rules_live prefix "read." (
+      (@element prefix "read.s." and (owner + mode access = "open"))
+    + (not (@element prefix "read.s.") and every s in setting rule_slots where role = "require" nonempty ( … ))
+) @rls maps select
+```
+
+compiles to one `EXISTS (SELECT 1 FROM unnest(rules_live) … WHERE <first arm>
+OR <second arm>)`. demesne does not join separate `some` terms this way itself,
+because the joined scan answers as they do but does not fail where they do, and
+a spec that writes it owns the difference:
+
+- Separate terms try the first arm on every element before the second arm on
+  any. One scan tries every arm on the first element, then every arm on the
+  next. An element an arm cannot judge, because the claim or setting it reads
+  is malformed or a call it makes raises, now raises before a later element
+  that an earlier arm admits, where the separate terms would have answered;
+  and an element an earlier arm admits can answer before a later element on
+  which that arm would have raised.
+- A test of the row moved inside the brackets, such as `mode access = "open"`
+  above, is asked inside the scan, so where it is null the `some` answers false
+  where `mode access = "open" and some …` answered null. A rule reads both as a
+  refusal, but they differ inside a `not`, under an upper bound and in an
+  excepted row's brackets, where a null counts.
+- Bounds belong to the whole `some`. An arm's own prefix becomes an `@element
+  prefix` test. `clear of` has no element test: `not @element held <claim>`
+  is true of every element when the claim is absent, and raises when it holds
+  anything but an array, where `clear of` binds none.
+- Brackets that read no element, which a `some` of their own asks once after
+  its bounds, are asked once for each element that reaches them.
+
 ### `every` and `none`: what a table declares for the element
 
 An element often needs several things at once, and which things is itself
