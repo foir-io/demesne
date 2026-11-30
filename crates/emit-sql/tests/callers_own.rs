@@ -558,7 +558,8 @@ fn a_copy_public_cannot_run_is_called_only_with_the_callers_own_claim_and_never_
         let texts: Vec<String> = defs.iter().filter(|d| d.name != copy).map(GenFn::create_sql).collect();
         for after in texts.iter().flat_map(|text| text.split(call.as_str()).skip(1)) {
             let passed = after.split(", ").nth(position).unwrap_or_default();
-            assert!(passed.starts_with("(SELECT current_setting(") || passed.starts_with("(SELECT (current_setting("), "{copy} is asked about {passed:.80}");
+            let read = passed.strip_prefix("(CASE WHEN demesne_read_").and_then(|rest| rest.split_once(" ELSE ")).map_or(passed, |(_, inline)| inline);
+            assert!(read.starts_with("(SELECT current_setting(") || read.starts_with("(SELECT (current_setting("), "{copy} is asked about {passed:.80}");
             calls += 1;
         }
     }

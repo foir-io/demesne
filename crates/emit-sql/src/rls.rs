@@ -253,7 +253,7 @@ impl Sql<'_> {
             return bound_claim("->>", key);
         }
         let (setting, cast) = self.claims_setting();
-        format!("(SELECT current_setting({}, true)::{cast} ->> {})", quote_literal(setting), quote_literal(key))
+        self.taken(format!("(SELECT current_setting({}, true)::{cast} ->> {})", quote_literal(setting), quote_literal(key)), "text")
     }
 
     pub(crate) fn call_body(&self, select: &str, from: Option<&str>) -> String {
@@ -279,7 +279,7 @@ impl Sql<'_> {
             return bound_claim("->", key);
         }
         let (setting, cast) = self.claims_setting();
-        format!("(SELECT (current_setting({}, true)::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key))
+        self.taken(format!("(SELECT (current_setting({}, true)::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key)), "jsonb")
     }
 
     pub(crate) fn session_claim_object(&self, key: &str) -> String {
@@ -287,7 +287,7 @@ impl Sql<'_> {
             return bound_claim("->", key);
         }
         let (setting, cast) = self.claims_setting();
-        format!("(SELECT (NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key))
+        self.taken(format!("(SELECT (NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key)), "jsonb")
     }
 
     pub(crate) fn session_claim_object_inline(&self, key: &str) -> String {
@@ -295,7 +295,7 @@ impl Sql<'_> {
             return bound_claim("->", key);
         }
         let (setting, cast) = self.claims_setting();
-        format!("(NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb", quote_literal(setting), quote_literal(key))
+        self.taken(format!("(NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb", quote_literal(setting), quote_literal(key)), "jsonb")
     }
 
     pub(crate) fn session_claim_inline(&self, key: &str) -> String {
@@ -303,7 +303,7 @@ impl Sql<'_> {
             return bound_claim("->>", key) + &self.s.id_cast();
         }
         let (setting, cast) = self.claims_setting();
-        format!("(NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)) + &self.s.id_cast()
+        self.taken(format!("(NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)), "text") + &self.s.id_cast()
     }
 
     #[must_use]
@@ -313,7 +313,8 @@ impl Sql<'_> {
 
     #[must_use]
     pub fn id_claim_set(&self, key: &str) -> String {
-        format!("ARRAY(SELECT e{} FROM jsonb_array_elements_text({}::jsonb) e)", self.s.id_cast(), self.claim(key))
+        let set = format!("ARRAY(SELECT e{} FROM jsonb_array_elements_text({}::jsonb) e)", self.s.id_cast(), self.unhoisted().claim(key));
+        self.taken(set, &format!("{}[]", self.s.id_type()))
     }
 
     /// Returns the SQL that reads the caller's claim `key` as an identifier, reading an unset or
@@ -325,7 +326,8 @@ impl Sql<'_> {
             return bound_claim("->>", key) + &self.s.id_cast();
         }
         let (setting, cast) = self.claims_setting();
-        format!("(SELECT NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)) + &self.s.id_cast()
+        self.taken(format!("(SELECT NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)), "text")
+            + &self.s.id_cast()
     }
 
     pub(crate) fn virtual_levels(&self) -> R<Virtual> {
@@ -945,9 +947,9 @@ impl Sql<'_> {
         Ok(vec![match &scope.source {
             DeclaredSource::Table { .. } => decided,
             DeclaredSource::Setting(name) if self.bounds_above() => {
-                format!("(jsonb_typeof({}) IS DISTINCT FROM 'object' OR {decided})", declared_setting(name))
+                format!("(jsonb_typeof({}) IS DISTINCT FROM 'object' OR {decided})", self.declared_setting(name))
             }
-            DeclaredSource::Setting(name) => format!("jsonb_typeof({}) IS NOT DISTINCT FROM 'object' AND {decided}", declared_setting(name)),
+            DeclaredSource::Setting(name) => format!("jsonb_typeof({}) IS NOT DISTINCT FROM 'object' AND {decided}", self.declared_setting(name)),
         }])
     }
 
@@ -956,7 +958,7 @@ impl Sql<'_> {
         match &scope.source {
             DeclaredSource::Setting(name) => {
                 let fields: Vec<String> = columns.iter().map(|c| format!("{c} text")).collect();
-                format!("jsonb_to_recordset({} -> {ELEMENT}) AS {SLOT}({})", declared_setting(name), fields.join(", "))
+                format!("jsonb_to_recordset({} -> {ELEMENT}) AS {SLOT}({})", self.declared_setting(name), fields.join(", "))
             }
             DeclaredSource::Table { table, key_col } if !self.reads_per_call() => {
                 format!("{}.{}({ELEMENT}) AS {SLOT}", self.s.definer_schema(), declared_fn(table, key_col))
@@ -1013,6 +1015,7 @@ impl Sql<'_> {
             reads: Reads::PerStatement,
             borrow: Borrow::ByDefiner,
             asks: if self.asks == Asks::WithinStatement { Asks::WithinStatement } else { Asks::PerCall },
+            hoist: self.hoist,
         }
     }
 
@@ -1025,7 +1028,12 @@ impl Sql<'_> {
     }
 
     pub(crate) fn held_sql(&self, value: &str, claim: &str) -> String {
-        format!("{value} = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text({}::jsonb) e))", self.claim(claim))
+        let held = format!("ARRAY(SELECT e FROM jsonb_array_elements_text({}::jsonb) e)", self.unhoisted().claim(claim));
+        format!("{value} = ANY({})", self.taken(held, "text[]"))
+    }
+
+    fn declared_setting(&self, name: &str) -> String {
+        self.taken(format!("(SELECT NULLIF(current_setting({}, true), '')::jsonb)", quote_literal(&format!("{DECLARED_SETTINGS}.{name}"))), "jsonb")
     }
 
     pub(crate) fn clear_of_sql(&self, value: &str, claim: &str) -> String {
@@ -1771,10 +1779,6 @@ pub(crate) fn conditions_fn(obj: &Object, r: &Relation) -> String {
 
 pub(crate) fn nearest_own_fn(lookup: &str) -> String {
     format!("{lookup}_own")
-}
-
-fn declared_setting(name: &str) -> String {
-    format!("(SELECT NULLIF(current_setting({}, true), '')::jsonb)", quote_literal(&format!("{DECLARED_SETTINGS}.{name}")))
 }
 
 fn conjuncts(kids: &[PermNode], frags: &[Vec<String>]) -> Vec<String> {

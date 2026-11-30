@@ -1610,24 +1610,42 @@ doing for every call. Triggers are not functions of this kind and set no plan
 mode.
 
 The answers live in transaction-local settings named after the function:
-`demesne.<definers schema>.<function>.memo` and `.memo_head`, eight slots for
-ancestors, `.memo_0` to `.memo_7`, and, where a route has a path, eight for
-paths, `.memo_p0` to `.memo_p7`, beside `.memo_once`, which notes the tokens
-asked once in at most 512 bytes. That is a fixed set of names however many
-statements run, which matters because a session never frees a setting's name.
-Each slot holds one token's answers, at most 64. A new token takes the next slot
-in turn, so the eight cover the call sites one statement asks: an update asks
-its edit rule's composition and its read rule's, in its check as well as its
-filter. A token whose first 64 ancestors are never asked twice stops keeping
-ancestors, and one whose first 64 paths are never asked twice stops keeping
-paths, each for the rest of its statement; one that keeps neither stops asking
-the memo. The answers are kept with the exact text of the claims, of each
-`request.<name>` setting the rule reads, and of the statement's start time; if
-any of them changes, even within a statement, the memo starts again. Postgres
+`demesne.<definers schema>.<function>.memo`; `.memo_head`, which holds the
+statement's start time, and `.memo_head_0` onwards, a copy of each claims or
+`request.<name>` setting the rule reads, in the order of their names; eight
+slots for ancestors, `.memo_0` to `.memo_7`, and, where a route has a path,
+eight for paths, `.memo_p0` to `.memo_p7`, beside `.memo_once`, which notes the
+tokens asked once in at most 512 bytes. That is a fixed set of names however
+many statements run, which matters because a session never frees a setting's
+name. Each slot holds one token's answers, at most 64. A new token takes the
+next slot in turn, so the eight cover the call sites one statement asks: an
+update asks its edit rule's composition and its read rule's, in its check as
+well as its filter. A token whose first 64 ancestors are never asked twice stops
+keeping ancestors, and one whose first 64 paths are never asked twice stops
+keeping paths, each for the rest of its statement; one that keeps neither stops
+asking the memo. The answers are kept with the exact text of the claims, of each
+`request.<name>` setting the rule reads, and of the statement's start time: each
+call compares every setting with its copy, and if any of them changes, even
+within a statement, the memo starts again and takes its copies afresh. Postgres
 runs the function in no parallel worker, since it is labelled PARALLEL UNSAFE,
 as every function demesne emits is. A definers schema or function whose name is
 not in lower case keeps no memo, since a setting's name is folded to lower case
 and two such names could meet.
+
+A chain's function also reads each claim and setting its judgments need once a
+call, not once a judgment. Inside the function each judgment is a statement of
+its own, and Postgres evaluates each read of a setting in it on its own: a rule
+that reads `rules_held` and a `request.<name>` setting in an ancestor's check
+and again at each hop parses the claims and the setting several times a call.
+Where each row has its own ancestor, the memo answers nothing, so every call
+pays for all of them, and the cost grows with the size of the claims and the
+settings. So the function takes each distinct read the first time a judgment in
+the call needs it, keeps it in a variable, and the judgments read the variable.
+That is exact: within a call nothing is written but demesne's own `demesne.*`
+settings, as the memo already relies on. A read that raises, such as claims that
+are not JSON or a `rules_held` that is not an array, is not kept: the judgments
+then read it inline, so it raises only where a judgment reaches it, as before.
+The policy is unchanged, since it reads each setting once a statement already.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it

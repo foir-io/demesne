@@ -1,3 +1,5 @@
+mod hoisted;
+
 use demesne_emit_sql::Sql;
 
 const HEAD: &str = "topology { level estate }\nsubject member { anchor estate; reach self; identifies sub; roles none; binds owner }\n";
@@ -15,9 +17,10 @@ fn cascade(view: &str) -> String {
     let lower = |s: &demesne_syntax::Spec| {
         let defs = Sql::new(s).emit_definers().expect("the definers compile");
         defs.into_iter().find(|d| d.name == "doc_composition_parent").map(|d| {
+            let body = hoisted::plain(&d.body);
             let (open, close) = ("      ELSE\n        demesne_ok := ", ";\n        IF demesne_on THEN");
-            let at = d.body.find(open).expect("the ancestor is judged without a statement too") + open.len();
-            d.body[at..at + d.body[at..].find(close).expect("the judgment ends")].to_string()
+            let at = body.find(open).expect("the ancestor is judged without a statement too") + open.len();
+            body[at..at + body[at..].find(close).expect("the judgment ends")].to_string()
         })
     };
     let s = spec_of(view);
