@@ -533,3 +533,58 @@ fn a_hop_given_a_composition_is_refused_unless_it_names_a_path_composition_of_th
     compiled(&across("  nested 0", "@holds_at(doc_id, rule slot field given lent)", "@holds_at(doc_id, rule given under)"))
         .expect("each composition may name itself, as a hop with no `given` does");
 }
+
+fn kinds(nested: &str) -> String {
+    let hops = |live: &str, across: &str| {
+        let across = if across.is_empty() { String::new() } else { format!(" + (@slot(kind, \"across\") and {across})") };
+        format!("(every h in route_hops(route) ((@slot(kind, \"claim\") and @slot(rule held rules_held)) + (@slot(kind, \"live\") and {live}){across}))")
+    };
+    let some = |prefix: &str, tree: &str| {
+        format!(
+            "some r in rules_live prefix \"{prefix}\" held rules_held (every s in rule_slots(rule) where role = \"require\" ((@slot(kind, \"edge\") and shared) + (@slot(kind, \"lend\") and lent) + (@slot(kind, \"tree\") and {tree})) and none s in rule_slots(rule) where role = \"except\" ((@slot(kind, \"lend\") and lent) + (@slot(kind, \"tree\") and {tree})))"
+        )
+    };
+    let view = some("read.", "under");
+    format!(
+        "{HEAD}object doc {{\n  table docs\n  scoped estate\n{nested}\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation lent: member via composition doc_routes(below_id, above_id) where chain = \"lend\" slot field from param path route along {}\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {}\n  relation under_write: member via composition doc_routes(below_id, above_id) where chain = \"under_write\" path route along {}\n  permission view = {view} @rls maps select\n  permission edit = {} and {view} @rls maps update blind\n}}\n",
+        hops("@holds_at(doc_id, rule slot field for select)", UNDER_GIVEN),
+        hops("@holds_at(doc_id, rule for select)", LENT_GIVEN),
+        hops("@holds_at(doc_id, rule for update)", ""),
+        some("write.", "under_write"),
+    )
+}
+
+#[test]
+fn a_write_chain_follows_the_read_chains_at_its_ancestors_and_a_read_chain_follows_none() {
+    let (_, defs) = compiled(&kinds("  nested 0")).unwrap_or_else(|e| panic!("{e}"));
+    let write = &named(&defs, "doc_composition_under_write").body;
+    for access in ["read", "write"] {
+        holds(
+            write,
+            &[
+                &format!("(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, '{access}', demesne_slot.param, NULL))"),
+                &format!("(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, '{access}', NULL))"),
+                &format!(
+                    "demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend') AND (auth.doc_composition_lent_upper(docs.id, '{access}', demesne_slot.param, NULL)) OR (demesne_slot.kind = 'tree') AND (auth.doc_composition_under_upper(docs.id, '{access}', NULL))) IS NOT FALSE)"
+                ),
+            ],
+        );
+    }
+    lacks(write, &["auth.doc_composition_under_write(", "auth.doc_composition_under_write_upper("]);
+    let upper = &named(&defs, "doc_composition_under_write_upper").body;
+    holds(
+        upper,
+        &[
+            "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent_upper(docs.id, 'write', demesne_slot.param, NULL))",
+            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under_upper(docs.id, 'write', NULL))",
+            "demesne_slot.role = 'except' AND ((demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, NULL)) OR (demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'write', NULL))) IS TRUE)",
+        ],
+    );
+    for read in ["doc_composition_lent", "doc_composition_lent_upper", "doc_composition_under", "doc_composition_under_upper"] {
+        let body = &named(&defs, read).body;
+        let (_, own_rule) = body.split_once("FOR demesne_route IN").unwrap_or_else(|| panic!("{read} loops over its routes"));
+        let asks: Vec<&str> =
+            own_rule.match_indices("auth.doc_composition_").map(|(at, _)| &own_rule[at..]).filter(|call| !call.starts_with(&format!("auth.{read}."))).collect();
+        assert_eq!(asks, [] as [&str; 0], "{read} judges each ancestor and hop with no composition followed");
+    }
+}

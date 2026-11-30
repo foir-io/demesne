@@ -194,10 +194,17 @@ impl Cut<'_> {
 /// Returns the object with its composition terms cut from every permission as `cut` says, so the rule bounds the object's own.
 #[must_use]
 pub fn composition_cut(o: &Object, cut: Cut<'_>) -> Object {
-    let comp = cut_relations(o, cut);
+    composition_cut_following(o, cut, &[])
+}
+
+/// Returns the object with its composition terms cut as [`composition_cut`] cuts them, except the terms of the compositions named in
+/// `followed`, which stay to be followed wherever they are.
+#[must_use]
+pub fn composition_cut_following(o: &Object, cut: Cut<'_>, followed: &[&str]) -> Object {
+    let comp: Vec<&str> = cut_relations(o, cut).into_iter().filter(|name| !followed.contains(name)).collect();
     let pruning = Pruning { comp: &comp, cut };
     let mut cp = o.clone();
-    if !cut.keeps() && cut.given.is_none() {
+    if !cut.keeps() && cut.given.is_none() && followed.is_empty() {
         cp.relations = o.relations.iter().filter(|r| !matches!(r.repr, Repr::Composition(_))).cloned().collect();
     }
     cp.perms = o

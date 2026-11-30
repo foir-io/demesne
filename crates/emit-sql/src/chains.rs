@@ -5,7 +5,7 @@ use crate::rls::{Virtual, along_fn, leaf};
 use crate::{Binds, Sql};
 use demesne_gocompat::quote;
 use demesne_model::SpecExt;
-use demesne_model::analysis::{Bounded, Cut, CutAt, composition_cut, cut_tree, rels_of};
+use demesne_model::analysis::{Bounded, Cut, CutAt, composition_cut_following, cut_tree, rels_of};
 use demesne_model::conditional::{ELEMENT, SLOT, row_term_sql};
 
 pub(crate) const HOP: &str = "demesne_hop";
@@ -26,6 +26,29 @@ const ARMS: [(&str, &str); 3] = [("read", "select"), ("write", "update"), ("dele
 
 fn mapped<'a>(obj: &'a Object, op: &str) -> Option<&'a Perm> {
     obj.perms.iter().find(|pm| pm.has_layer("rls") && pm.maps() == op)
+}
+
+fn read_chains(obj: &Object) -> Vec<&str> {
+    let Some(read) = mapped(obj, "select") else { return Vec::new() };
+    let named: BTreeSet<&str> = read.tree.leaves_deep().into_iter().map(Term::ident).collect();
+    obj.relations
+        .iter()
+        .filter(|r| matches!(&r.repr, Repr::Composition(vc) if vc.path.is_some()) && named.contains(r.name.as_str()))
+        .map(|r| r.name.as_str())
+        .collect()
+}
+
+pub(crate) fn followed_at_ancestors<'o>(obj: &'o Object, r: &Relation) -> Vec<&'o str> {
+    let read = read_chains(obj);
+    match &r.repr {
+        Repr::Composition(vc) if vc.path.is_some() && !read.contains(&r.name.as_str()) => read,
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn ancestor_rule(obj: &Object, r: &Relation, upper: bool, follows: bool) -> Object {
+    let cut = Cut { upper, positive: CutAt::Never, negative: if follows { CutAt::Keep } else { CutAt::Unknown }, given: None };
+    composition_cut_following(obj, cut, &followed_at_ancestors(obj, r))
 }
 
 fn widening_somes(n: &PermNode) -> Vec<&SomeScope> {
@@ -484,7 +507,7 @@ impl<'a> Sql<'a> {
     ) -> R<(Vec<DefinerArm>, Vec<MemoArm>)> {
         let follows = vc.path.is_some() && level > 0;
         let judge = self.judged(level.checked_sub(1), upper);
-        let base = composition_cut(obj, Cut { upper, positive: CutAt::Never, negative: if follows { CutAt::Keep } else { CutAt::Unknown }, given: None });
+        let base = ancestor_rule(obj, r, upper, follows);
         let mut kind_filter = match &vc.kind_col {
             Some(k) => format!(" AND e.{k} = {}", quote_literal(vc.kind_val.as_deref().unwrap_or(""))),
             None => String::new(),

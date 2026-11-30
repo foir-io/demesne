@@ -148,3 +148,29 @@ fn a_require_clause_is_walked_as_a_permission_is() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].starts_with(&format!("line {}: require note.view: stood is undecided", view_line(&src) + 1)), "{got:?}");
 }
+
+#[test]
+fn a_write_chain_asked_by_its_upper_bound_names_what_the_read_chains_it_follows_are_asked_beside() {
+    let hops = |op: &str| {
+        format!(
+            " path trail along (every h in trail_hops(trail) ((@slot(kind, \"claim\") and @slot(rule held rules_held)) + (@slot(kind, \"live\") and @holds_at(note_id, rule{} for {op}))))",
+            if op == "select" { " slot field" } else { "" }
+        )
+    };
+    let read = format!(
+        "some r in rules_live prefix \"read.\" ({REQUIRE} ((@slot(kind, \"owner\") and owner) + (@slot(kind, \"lend\") and @claim(\"tier\", \"gold\") and lent)))"
+    );
+    let src = format!(
+        "{HEAD}object note {{\n  table notes\n  scoped estate\n  nested 0\n  relation owner: member via owner_id\n  relation lent: member via composition note_lends(borrower_id, lender_id) slot field from param{}\n  relation fixed: member via composition note_tree(below_id, above_id){}\n  permission view = {read} @rls maps select\n  permission edit = some r in rules_live prefix \"write.\" ({REQUIRE} (@slot(kind, \"owner\") and owner) and {EXCEPT} (@slot(kind, \"tree\") and fixed)) and {read} @rls maps update blind\n}}\n",
+        hops("select"),
+        hops("update"),
+    );
+    let line = src.lines().position(|l| l.contains("permission edit")).expect("the spec has an edit") + 1;
+    let warned: Vec<String> = warned_in(&src).into_iter().filter(|w| !w.contains("`blind`")).collect();
+    assert_eq!(
+        warned,
+        [format!(
+            "line {line}: permission note.edit: fixed is asked by its upper bound, and in the rule it follows, @claim(\"tier\", \"gold\") is undecided for a request that carries no \"tier\" claim (line {line}): such a request counts as reaching every row it names, so it refuses the request"
+        )]
+    );
+}
