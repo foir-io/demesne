@@ -5,11 +5,12 @@ use crate::rls::{Virtual, along_fn, leaf};
 use crate::{Binds, Sql};
 use demesne_gocompat::quote;
 use demesne_model::SpecExt;
-use demesne_model::analysis::{Bounded, Cut, CutAt, composition_cut, cut_tree, rels_of};
+use demesne_model::analysis::{Bounded, Cut, CutAt, Rels, composition_cut_following, cut_tree_following, rels_of};
 use demesne_model::conditional::{ELEMENT, SLOT, row_term_sql};
 
 pub(crate) const HOP: &str = "demesne_hop";
 pub(crate) const STATEMENT: &str = "(SELECT gen_random_uuid()::text)";
+pub(crate) const OWN_STATEMENT: &str = "p_statement";
 const MEMO_HEAD: &str = "__demesne_memo_head__";
 const MEMO_SLOTS: usize = 8;
 const MEMO_ENTRIES: usize = 64;
@@ -26,6 +27,59 @@ const ARMS: [(&str, &str); 3] = [("read", "select"), ("write", "update"), ("dele
 
 fn mapped<'a>(obj: &'a Object, op: &str) -> Option<&'a Perm> {
     obj.perms.iter().find(|pm| pm.has_layer("rls") && pm.maps() == op)
+}
+
+fn read_chains(obj: &Object) -> Vec<&str> {
+    let Some(read) = mapped(obj, "select") else { return Vec::new() };
+    let named: BTreeSet<&str> = read.tree.leaves_deep().into_iter().map(Term::ident).collect();
+    obj.relations
+        .iter()
+        .filter(|r| matches!(&r.repr, Repr::Composition(vc) if vc.path.is_some()) && named.contains(r.name.as_str()))
+        .map(|r| r.name.as_str())
+        .collect()
+}
+
+pub(crate) fn followed_at_ancestors<'o>(obj: &'o Object, r: &Relation) -> Vec<&'o str> {
+    let read = read_chains(obj);
+    match &r.repr {
+        Repr::Composition(vc) if vc.path.is_some() && !read.contains(&r.name.as_str()) => read,
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn ancestor_rule(obj: &Object, r: &Relation, upper: bool, follows: bool) -> Object {
+    let cut = Cut { upper, positive: CutAt::Never, negative: if follows { CutAt::Keep } else { CutAt::Unknown }, given: None };
+    composition_cut_following(obj, cut, &followed_at_ancestors(obj, r))
+}
+
+fn widening_somes_beside(n: &PermNode) -> Vec<(&SomeScope, Vec<&PermNode>)> {
+    match n {
+        PermNode::Leaf(t) => t.some_scope().map(|scope| (scope, Vec::new())).into_iter().collect(),
+        PermNode::Not(_) => Vec::new(),
+        PermNode::Or(kids) => kids.iter().flat_map(widening_somes_beside).collect(),
+        PermNode::And(kids) => kids
+            .iter()
+            .enumerate()
+            .flat_map(|(at, k)| {
+                widening_somes_beside(k).into_iter().map(move |(scope, mut beside)| {
+                    beside.extend(kids.iter().enumerate().filter(|(other, _)| *other != at).map(|(_, kid)| kid));
+                    (scope, beside)
+                })
+            })
+            .collect(),
+    }
+}
+
+fn grouped_by_what_they_sit_beside(n: &PermNode) -> Vec<(Vec<&PermNode>, Vec<&SomeScope>)> {
+    let mut groups: Vec<(Vec<&PermNode>, Vec<&SomeScope>)> = Vec::new();
+    for (scope, beside) in widening_somes_beside(n) {
+        let same = |other: &Vec<&PermNode>| other.len() == beside.len() && other.iter().zip(&beside).all(|(a, b)| std::ptr::eq(*a, *b));
+        match groups.iter_mut().find(|(other, _)| same(other)) {
+            Some((_, scopes)) => scopes.push(scope),
+            None => groups.push((beside, vec![scope])),
+        }
+    }
+    groups
 }
 
 fn widening_somes(n: &PermNode) -> Vec<&SomeScope> {
@@ -437,7 +491,8 @@ impl<'a> Sql<'a> {
         if !defs.claim(&name) {
             return Ok(Vec::new());
         }
-        let (arms, memo_arms) = self.composition_arms(obj, r, vc, virt, level, upper)?;
+        let asking = if level < below { *self } else { self.asking_within_its_statement() };
+        let (arms, memo_arms) = asking.composition_arms(obj, r, vc, virt, level, upper)?;
         if arms.is_empty() {
             return Err(format!("object {} composition relation {}: object has no cascadable @rls verb predicate", quote(&obj.name), quote(&r.name)));
         }
@@ -484,7 +539,7 @@ impl<'a> Sql<'a> {
     ) -> R<(Vec<DefinerArm>, Vec<MemoArm>)> {
         let follows = vc.path.is_some() && level > 0;
         let judge = self.judged(level.checked_sub(1), upper);
-        let base = composition_cut(obj, Cut { upper, positive: CutAt::Never, negative: if follows { CutAt::Keep } else { CutAt::Unknown }, given: None });
+        let base = ancestor_rule(obj, r, upper, follows);
         let mut kind_filter = match &vc.kind_col {
             Some(k) => format!(" AND e.{k} = {}", quote_literal(vc.kind_val.as_deref().unwrap_or(""))),
             None => String::new(),
@@ -588,9 +643,21 @@ impl<'a> Sql<'a> {
             bound.push(format!("{SLOT}.{col} AS slot"));
             absent.push(format!("{HOP}.slot IS NULL"));
         }
-        let judge = Sql { given: Some((r.name.as_str(), level == 0)), binds: Binds::HopRow, ..self.judged(level.checked_sub(1), self.bounds_above()) };
-        let holds = judge.evaluator_body(obj, pm, virt)?;
+        let given = t.holds_at_given().unwrap_or(r.name.as_str());
+        let judge = Sql { given: Some((given, level == 0)), binds: Binds::HopRow, ..self.judged(level.checked_sub(1), self.bounds_above()) };
+        let holds = judge.evaluator_body(obj, pm, virt, &followed_at_ancestors(obj, r))?;
         Ok(format!("(SELECT CASE WHEN {} THEN NULL ELSE {holds} END FROM (SELECT {}) AS {HOP})", absent.join(" OR "), bound.join(", ")))
+    }
+
+    fn hop_element_in(&self, obj: &Object, pm: &Perm, scope: &SomeScope, body: Bounded, (rels, cust_claim): (&Rels, &str)) -> R<Option<String>> {
+        let mut bound = vec![format!("{ELEMENT} = {}", self.hop_arg("element"))];
+        bound.extend(self.some_bounds(scope));
+        match body {
+            Bounded::Never => return Ok(None),
+            Bounded::Always => {}
+            Bounded::Kept(body) => bound.push(self.some_body(&self.node_frags(obj, pm, &body, rels, cust_claim)?)),
+        }
+        Ok(Some(format!("EXISTS (SELECT 1 FROM unnest({}.{}) AS demesne_element(v) WHERE {})", obj.table, scope.col, bound.join(" AND "))))
     }
 
     pub(crate) fn def_emit_evaluators(&self, defs: &mut Definers, virt: &Virtual) -> R<()> {
@@ -599,31 +666,43 @@ impl<'a> Sql<'a> {
             let Some(pm) = mapped(obj, op).filter(|pm| !widening_somes(&pm.tree).is_empty()) else { continue };
             let name = evaluator_fn(obj, op);
             if defs.claim(&name) {
-                let body = self.judged(None, false).evaluator_body(obj, pm, virt)?;
+                let body = self.judged(None, false).evaluator_body(obj, pm, virt, &[])?;
                 defs.fns.push(GenFn { name, params: vec![Param::id("p_record"), Param::typed("p_element", "text")], body, strict: true, ..Default::default() });
             }
         }
         Ok(())
     }
 
-    fn evaluator_body(&self, obj: &Object, pm: &Perm, virt: &Virtual) -> R<String> {
+    fn evaluator_body(&self, obj: &Object, pm: &Perm, virt: &Virtual, followed: &[&str]) -> R<String> {
         let rels = rels_of(obj);
         let cust_claim = self.s.owner_subject(leaf(obj)).map_or("", Subject::identifies);
-        let mut held = Vec::new();
-        for scope in widening_somes(&pm.tree) {
-            let mut bound = vec![format!("{ELEMENT} = {}", self.hop_arg("element"))];
-            bound.extend(self.some_bounds(scope));
-            let cut = if let Some((given, true)) = self.given {
-                cut_tree(obj, &scope.body, Cut { upper: self.upper, positive: CutAt::Unknown, negative: CutAt::Unknown, given: Some(given) })
-            } else {
-                Bounded::Kept(scope.body.clone())
-            };
-            match cut {
-                Bounded::Never => continue,
-                Bounded::Always => {}
-                Bounded::Kept(body) => bound.push(self.some_body(&self.node_frags(obj, pm, &body, &rels, cust_claim)?)),
+        let cut = |n: &PermNode| match self.given {
+            Some((given, true)) => {
+                cut_tree_following(obj, n, Cut { upper: self.upper, positive: CutAt::Unknown, negative: CutAt::Unknown, given: Some(given) }, followed)
             }
-            held.push(format!("EXISTS (SELECT 1 FROM unnest({}.{}) AS demesne_element(v) WHERE {})", obj.table, scope.col, bound.join(" AND ")));
+            _ => Bounded::Kept(n.clone()),
+        };
+        let mut held = Vec::new();
+        for (beside, scopes) in grouped_by_what_they_sit_beside(&pm.tree) {
+            let any: Vec<String> = scopes
+                .into_iter()
+                .map(|scope| self.hop_element_in(obj, pm, scope, cut(&scope.body), (&rels, cust_claim)))
+                .collect::<R<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect();
+            if any.is_empty() {
+                continue;
+            }
+            let beside = if beside.is_empty() { Bounded::Always } else { cut(&PermNode::And(beside.into_iter().cloned().collect())) };
+            match beside {
+                Bounded::Never => {}
+                Bounded::Always => held.extend(any),
+                Bounded::Kept(together) => match self.node_frags(obj, pm, &together, &rels, cust_claim)? {
+                    frags if frags.is_empty() => held.extend(any),
+                    frags => held.push(format!("(({}) AND {})", any.join(" OR "), self.some_body(&frags))),
+                },
+            }
         }
         if held.is_empty() {
             return Ok("false".into());

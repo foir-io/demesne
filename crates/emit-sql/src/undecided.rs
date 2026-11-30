@@ -1,7 +1,8 @@
 use crate::Sql;
+use crate::chains::ancestor_rule;
 use demesne_gocompat::quote;
 use demesne_model::SpecExt;
-use demesne_model::analysis::{Cut, CutAt, access_for, composition_cut};
+use demesne_model::analysis::access_for;
 use demesne_syntax::{Builtin, Finding, Object, PermNode, Quantifier, Repr, Term, TermKind};
 use std::collections::BTreeSet;
 
@@ -100,9 +101,10 @@ impl Walk<'_> {
         if asked.via.is_some() || !at.narrows {
             return;
         }
-        let Some(Repr::Composition(vc)) = obj.relations.iter().find(|r| r.name == t.ident()).map(|r| &r.repr) else { return };
+        let Some(r) = obj.relations.iter().find(|r| r.name == t.ident()) else { return };
+        let Repr::Composition(vc) = &r.repr else { return };
         let follows = vc.path.is_some() && obj.nested.unwrap_or(0) > 0;
-        let base = composition_cut(obj, Cut { upper: true, positive: CutAt::Never, negative: if follows { CutAt::Keep } else { CutAt::Unknown }, given: None });
+        let base = ancestor_rule(obj, r, true, follows);
         let op = arm_op(access);
         let Some(pm) = base.perms.iter().find(|pm| pm.has_layer("rls") && pm.maps() == op) else { return };
         let inlined = Asked { site: asked.site.clone(), via: Some((t.display(), t.pos.line)) };

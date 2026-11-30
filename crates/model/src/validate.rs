@@ -2232,15 +2232,26 @@ fn hop_fault(o: &Object, vc: &ViaComposition, hop: &Term) -> Option<String> {
     let Some((_, _, op)) = hop.holds_at() else {
         return Some(format!("uses {} in its `path` — a hop is tested with `@slot` and `@holds_at`", hop.display()));
     };
+    let (vc, which) = match hop.holds_at_given() {
+        None => (vc, "the composition".to_string()),
+        Some(given) => match o.relations.iter().find(|r| r.name == given).map(|r| &r.repr) {
+            Some(Repr::Composition(given_vc)) if given_vc.path.is_some() => (given_vc, format!("composition {}", quote(given))),
+            Some(Repr::Composition(_)) => {
+                return Some(format!(
+                    "uses {}, but composition {} declares no `path`, so no closure row proves it followed at the hop",
+                    hop.display(),
+                    quote(given)
+                ));
+            }
+            Some(_) => return Some(format!("uses {}, but relation {} is not a composition", hop.display(), quote(given))),
+            None => return Some(format!("uses {}, but object {} has no relation {}", hop.display(), quote(&o.name), quote(given))),
+        },
+    };
     match (&vc.slot, hop.holds_at_slot()) {
         (Some((col, _)), None) => {
-            return Some(format!(
-                "uses {} without `slot <column>` — the composition binds slot {}, so a hop says which slot it follows",
-                hop.display(),
-                quote(col)
-            ));
+            return Some(format!("uses {} without `slot <column>` — {which} binds slot {}, so a hop says which slot it follows", hop.display(), quote(col)));
         }
-        (None, Some(_)) => return Some(format!("uses {}, but the composition binds no slot for a hop to name", hop.display())),
+        (None, Some(_)) => return Some(format!("uses {}, but {which} binds no slot for a hop to name", hop.display())),
         _ => {}
     }
     match op {

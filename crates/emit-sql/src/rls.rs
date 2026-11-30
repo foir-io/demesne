@@ -1012,7 +1012,7 @@ impl Sql<'_> {
             binds: Binds::Parameters,
             reads: Reads::PerStatement,
             borrow: Borrow::ByDefiner,
-            asks: Asks::PerCall,
+            asks: if self.asks == Asks::WithinStatement { Asks::WithinStatement } else { Asks::PerCall },
         }
     }
 
@@ -1496,10 +1496,11 @@ impl Sql<'_> {
     fn composition_call(&self, obj: &Object, r: &Relation, vc: &ViaComposition, (schema, pk, access): (&str, &str, &str)) -> String {
         let slot = vc.slot.as_ref().map(|(_, from)| format!(", {SLOT}.{from}")).unwrap_or_default();
         let (name, args) = (self.composition_fn(obj, r), format!("{pk}, {}{slot}", quote_literal(access)));
-        match (vc.path.is_some() && self.nest.is_some(), self.asked_once_per_statement()) {
-            (true, _) => format!("{schema}.{name}({args})"),
-            (false, true) => crate::chains::statement_call(schema, &name, &args),
-            (false, false) => format!("{schema}.{name}({args}, NULL)"),
+        match (vc.path.is_some() && self.nest.is_some(), self.asked_once_per_statement(), self.asks) {
+            (true, _, _) => format!("{schema}.{name}({args})"),
+            (false, true, _) => crate::chains::statement_call(schema, &name, &args),
+            (false, false, Asks::WithinStatement) => format!("{schema}.{name}({args}, {})", crate::chains::OWN_STATEMENT),
+            (false, false, Asks::PerCall | Asks::OncePerStatement) => format!("{schema}.{name}({args}, NULL)"),
         }
     }
 
@@ -1509,6 +1510,10 @@ impl Sql<'_> {
 
     pub(crate) fn statement_asking(&self) -> Self {
         Sql { asks: Asks::OncePerStatement, ..*self }
+    }
+
+    pub(crate) fn asking_within_its_statement(&self) -> Self {
+        Sql { asks: Asks::WithinStatement, ..*self }
     }
 
     pub(crate) fn borrowed_by_its_rows(&self, vo: &ViaObject) -> Option<&Object> {

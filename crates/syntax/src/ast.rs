@@ -1102,6 +1102,16 @@ pub enum Builtin {
         slot: Option<String>,
         op: Option<String>,
     },
+    /// `@holds_at(<record column>, <element column> [slot <column>] given <relation> [for <operation>])`: as [`Builtin::HoldsAt`], with
+    /// the composition `<relation>` taken as followed at the row instead of the one the path is on.
+    #[non_exhaustive]
+    HoldsAtGiven {
+        record: String,
+        element: String,
+        slot: Option<String>,
+        given: String,
+        op: Option<String>,
+    },
     /// `@holds(<perm> every <column> at <level>)`: the permission is held at every value an array column names at a level.
     HoldsEvery {
         perm: String,
@@ -1172,6 +1182,11 @@ impl Builtin {
                 let op = op.as_ref().map(|op| format!(" for {op}")).unwrap_or_default();
                 format!("@holds_at({record}, {element}{slot}{op})")
             }
+            Builtin::HoldsAtGiven { record, element, slot, given, op } => {
+                let slot = slot.as_ref().map(|slot| format!(" slot {slot}")).unwrap_or_default();
+                let op = op.as_ref().map(|op| format!(" for {op}")).unwrap_or_default();
+                format!("@holds_at({record}, {element}{slot} given {given}{op})")
+            }
             Builtin::HoldsEvery { perm, col, level } => format!("@holds({perm} every {col} at {level})"),
             Builtin::External { func, .. } => format!("@external({func})"),
             Builtin::Row { col, val } => format!("@row({col}, {})", quote(val)),
@@ -1200,7 +1215,7 @@ impl Builtin {
             Builtin::Declared(_) => "declared",
             Builtin::Slot { .. } => "slot",
             Builtin::SlotHeld { .. } => "slot_held",
-            Builtin::HoldsAt { .. } => "holds_at",
+            Builtin::HoldsAt { .. } | Builtin::HoldsAtGiven { .. } => "holds_at",
             Builtin::HoldsEvery { .. } => "holds_every",
             Builtin::Row { .. } | Builtin::RowNull(_) => "row",
             Builtin::Nearest { .. } => "nearest",
@@ -1421,7 +1436,7 @@ impl Term {
     #[must_use]
     pub fn holds_at(&self) -> Option<(&str, &str, Option<&str>)> {
         match self.builtin_ref() {
-            Some(Builtin::HoldsAt { record, element, op, .. }) => Some((record, element, op.as_deref())),
+            Some(Builtin::HoldsAt { record, element, op, .. } | Builtin::HoldsAtGiven { record, element, op, .. }) => Some((record, element, op.as_deref())),
             _ => None,
         }
     }
@@ -1430,7 +1445,16 @@ impl Term {
     #[must_use]
     pub fn holds_at_slot(&self) -> Option<&str> {
         match self.builtin_ref() {
-            Some(Builtin::HoldsAt { slot, .. }) => slot.as_deref(),
+            Some(Builtin::HoldsAt { slot, .. } | Builtin::HoldsAtGiven { slot, .. }) => slot.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Returns the composition relation of `@holds_at(… given <relation>)` that a hop takes as followed at its row.
+    #[must_use]
+    pub fn holds_at_given(&self) -> Option<&str> {
+        match self.builtin_ref() {
+            Some(Builtin::HoldsAtGiven { given, .. }) => Some(given),
             _ => None,
         }
     }
