@@ -1,5 +1,58 @@
 # Changelog
 
+## v9.2.1
+
+A chain's function reads each claim and setting once a call. Inside the function
+each judgment is a statement of its own, and Postgres evaluates each read of a
+setting in it on its own: an ancestor's check that reads the claims, its
+`rules_held` and a `request.<name>` setting, and a hop that reads them again,
+parsed the claims and the setting several times a call. Where rows share their
+ancestors the memo answers most calls and this hardly shows; where each row has
+its own ancestor every call pays for all of them, and the cost grows with the
+size of the claims and the settings. The function now takes each distinct read
+the first time a judgment in the call needs it, keeps it in a variable, and the
+judgments read the variable. That is exact, since within a call nothing is
+written but demesne's own `demesne.*` settings, which the memo already relies
+on. A read that raises, such as claims that are not JSON or a `rules_held` that
+is not an array, is not kept: the judgments then read it inline as before, so it
+raises only where a judgment reaches it, as it did. The policies are unchanged;
+only the chains' functions are.
+
+The memo head compares each setting with a copy it keeps. 9.1.0 kept the memo's
+answers with the exact text of the claims, of each `request.<name>` setting the
+rule reads, and of the statement's start time, joined into one string that every
+call built and compared, even a call the memo answered, at a cost that grew with
+every byte of the claims and the settings. `.memo_head` now holds the start
+time, and `.memo_head_0` onwards a copy of each setting, which each call
+compares with the setting. The rule is 9.1.0's: a change to any of them, even
+within a statement, starts the memo again, and the copies are taken afresh.
+
+Measured on a development machine over 3000 rows a cell, 9.2.0 against this
+release, median of seven interleaved runs, µs a row. With the claims at 340
+characters and the settings at 2,724: a list read where each row has its own
+ancestor, one hop away, 114.9 and 71.6; its own middle row, two hops away, 229.8
+and 113.5; its own lender, 130.5 and 93.6; rows sharing three ancestors 14.6 and
+11.6, three middle rows 16.4 and 13.2; an update through a middle hop where each
+row has its own middle row 1,578 and 731. With the claims at 756 characters and
+the settings at 3,569, the same reads 146.8 and 88.4, 292.4 and 130.8, 161.9 and
+111.3, 17.0 and 12.2, 18.6 and 13.5, and the update 2,003 and 852; at 1,406 and
+6,819 characters, 245.3 and 130.6, 481.3 and 173.4, 254.8 and 151.2, 22.6 and
+12.9, 24.3 and 14.5, and the update 3,390 and 1,172. With the smallest claims
+and settings, 116 and 329 characters, it is level: 45.7 and 45.2, 94.0 and 86.3,
+66.0 and 68.0, 10.5 either side, 12.2 either side, and the update 666 and 601.
+
+`read_once_pg` installs the chains as emitted and with every read inline, as
+9.2.0 had them, and compares each answer and each error over eleven settings,
+the claims as issued, not JSON, empty or unset, a `rules_held` that is a string,
+an object or broken JSON, no `sub`, and a setting that is not JSON, an array or
+unset, for the policy's read and change and for every chain function called
+directly. `memo_pg` now changes the claims back and forth within one statement,
+row by row, and passes one token in two statements with a share removed between
+them; its test of a change within a statement makes the change after the memo is
+set up, on a token's second call. `read_once` checks that each read is taken
+once, right above every judgment that names it, and falls back to the read it
+took, and that the head compares every setting a chain's function reads.
+
 ## v9.2.0
 
 A hop names the composition it takes as followed. `@holds_at(<record column>,
