@@ -1511,6 +1511,35 @@ column that says which slot it follows (`slot field`), and only that slot is
 taken as followed. `for <operation>` judges every hop for one operation;
 without it a hop is judged for the operation the composition is followed for.
 
+The brackets are not all a hop asks. Whatever the `some` is and-ed with in the
+permission is asked at the row too, so a write that repeats the read rule,
+`edit = <write terms> and <the read rule>`, asks the read part at every hop: a
+row is changed through a chain only by a caller who could change each row on
+the way, and so reads each as a change reads it. What the `some` is or-ed with
+is another way in, not part of the hop, and is not asked. A rule whose `some`
+stands alone asks its brackets alone.
+
+**A hop the other kind of chain confers.** A chain may pass from one
+composition into another: a row read as the row above it is in a tree, where
+that row is read by a borrow. The closure row for such a route has a hop at
+the middle row whose element holds there by the borrow, not by the tree.
+`@holds_at(<record column>, <element column> given <relation>)` judges the hop
+with `<relation>` taken as followed at that row instead of the composition the
+path is on, which is then judged as any other composition is:
+
+```demesne
+relation under: member via composition doc_routes(below_id, above_id) where chain = "tree"
+    path route along (
+      every h in route_hops(route) (
+          (@slot(kind, "claim") and @slot(rule held rules_held))
+        + (@slot(via, "tree") and @holds_at(doc_id, rule for select))
+        + (@slot(via, "lend") and @holds_at(doc_id, rule slot field given lent for select)) ) )
+```
+
+`given` names a composition of the same object that has a `path`, and `slot`
+is then the slot of that composition: it is written where that composition
+binds a slot, and only there. Anything else is refused.
+
 Because the hop is judged when the row is read, a change at a middle row ends
 or gives access at once, in the same transaction, with nothing to maintain.
 
@@ -1530,6 +1559,19 @@ something narrows by it:
 
 Inside the nesting the two agree and the answer is exact. Size `nested` to the
 rules you accept, and refuse a rule that needs more.
+
+**A chain the read rule does not name.** An ancestor is judged by its own rule,
+with the compositions in it cut: the chain's own, because the closure holds a
+route on through the ancestor, and the others as a bound would. A write or
+delete chain, a composition with a `path` that the permission mapping select
+does not name, follows the read rule's chains instead, the compositions with a
+`path` that the read rule does name, one call each at the ancestor, with the
+access the arm is judged for, as the policy on the ancestor itself does. Each
+of those judges its own ancestors with nothing followed, so the calls never go
+deeper. The same holds at a write or delete chain's hops. A caller who may
+change the ancestor, and reads it only through one of its read chains, may then
+change the rows beneath it through the write chain; and an exception through a
+write chain bars such a caller.
 
 **The evaluator.** The permission's `some` brackets, compiled for one element
 at one row, are what a hop judges, and the hop inlines them. No function of
@@ -1589,7 +1631,13 @@ and two such names could meet.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it
-calls one. The form without the argument, which earlier releases emitted, is
+calls one, with one exception: a chain's function passes its own token on to
+the compositions it follows from its ancestors and hops, such as the read
+chains a write chain follows, so that rows asking the same ancestor of those
+share one judgment too. That is exact because every function demesne emits is
+STABLE: each judgment in a statement reads the snapshot the statement began
+with, even where a trigger writes the rows the chain reads while the statement
+runs, so an answer depends only on what the memo is keyed by. The form without the argument, which earlier releases emitted, is
 still there and passes NULL, so a call of your own needs no change. To share
 answers across your own statement's rows, pass a value no other statement
 passes, as the policy does.

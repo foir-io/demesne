@@ -1,5 +1,91 @@
 # Changelog
 
+## Unreleased
+
+A hop names the composition it takes as followed. `@holds_at(<record column>,
+<element column> [slot <column>] given <relation> [for <operation>])` judges the
+hop with `<relation>` taken as followed at the row, where it is not the
+composition the path is on: a chain that passes from a tree into a borrow, or
+from a borrow into a tree, has a hop at the middle row whose element holds there
+by the other kind of chain, and 9.1.0 could judge it only by the path's own
+composition, so such a route admitted nobody. `given` names a composition of the
+same object that has a `path`; with `slot`, only the slot of that composition
+whose param is the hop's column is taken as followed. A `given` that names
+anything else, or a `slot` written where that composition binds none (or left out
+where it binds one), is refused. It is a new `Builtin::HoldsAtGiven` variant and
+`Term::holds_at_given()`; `Term::holds_at()` and `Term::holds_at_slot()` answer
+for both forms, and `HoldsAt` is unchanged.
+
+**A write or delete chain reads its ancestors through the read chains. This
+widens.** A composition with a `path` that the permission mapping select does not
+name (a tree followed for changes, say) judges each ancestor by the ancestor's
+rule for the operation, and 9.1.0 cut every composition in that rule. Where the
+rule repeats the read rule, a caller who may change the ancestor but reads it
+only through one of its read chains was refused, though the policy on the
+ancestor admits that caller. The ancestor now follows the read rule's chains,
+the compositions with a `path` that the select permission names, one call each,
+with the arm's access, as the policy on the ancestor itself does. Each of them
+judges its own ancestors with nothing followed, so the calls go no deeper. 9.1.0's
+answer was the cut's, not the rule's: the chain's own composition is cut because
+the closure holds a route on through the ancestor, and the others were cut only
+because a function cannot follow them all, which is a lower bound the GUIDE never
+gave as a meaning. A spec whose chains the read rule all names emits what it did.
+New in `demesne-model`: `analysis::composition_cut_following` and
+`analysis::cut_tree_following`, which cut as `composition_cut` and `cut_tree` do
+but keep the compositions they name.
+
+**Two fixes that narrow.**
+
+- *An exception through a write or delete chain failed open.* The chain's upper
+  bound cut the read chains at the ancestor to false, which put it below the
+  exact answer, so an exception through it did not bar a caller who changes the
+  ancestor only by reading it through a read chain. It now follows them by their
+  upper bounds, and bars that caller.
+- *A middle hop of a write or delete chain admitted with no read.* A hop was
+  judged by the brackets of the `some` its element binds and nothing else, so
+  for `edit = <write terms> and <the read rule>` a caller passed a hop by its
+  write clause without reading the row, and could change a row through a chain
+  whose middle row they could neither read nor change. A hop now asks whatever
+  the `some` is and-ed with in the permission as well, with the read chains
+  followed one call each in a write or delete chain, as at the ancestor, so a
+  change through a chain needs the caller to read every row on the way as a
+  change reads it. What the `some` is or-ed with is another way in, and is not
+  asked. A rule whose `some` stands alone, as a read rule's usually does, asks
+  what it asked before.
+
+A chain's function passes its own statement token, `p_statement`, to the
+compositions it follows from its ancestors and hops, where 9.1.0 passed NULL, so
+the read chains a write chain now follows keep their answers for the statement
+as the policy's own calls do. It is exact because every emitted function is
+STABLE and reads the snapshot its statement began with, so an answer depends
+only on the ancestor or path, the access, the claims and settings, and the
+statement: `across_pg` runs one update whose trigger writes, part-way through,
+the middle row's rules, its borrow, the borrowed row's share, the top row's
+share and the parts' own shares, and a grant, and each answers alike with every
+judgment kept for the statement and with each call asked alone, and as the access
+stood when the statement began. Made VOLATILE, the functions fail that check.
+The form 9.1.0 called, and a function nested below the top, pass NULL as before.
+
+What it costs, on a development machine, over 3000 rows a cell, 9.1.0 against
+this release (median of nine interleaved runs, µs a row): a list read through a
+borrow 11.8 and 11.6, through a tree with a hop 12.9 and 13.0; through a tree
+with a hop a borrow confers 13.0 either side, where 9.1.0 admitted no row and
+this release admits all 3000; an update through a write tree whose ancestor is
+read directly 84.0 and 83.1, and whose ancestor is read through a borrow 11.3,
+admitting no row, and 60.6, admitting all. **An update through a middle hop
+costs more, since the hop now asks the read part: 4 to 5 percent where rows
+share their paths (91.1 to 95.6, and 86.8 to 90.0 over fifteen runs), and 24 to
+25 percent where every row has its own middle row (563 to 695, and 546 to 685).**
+Passing the chain's token on holds the second to that; with NULL passed to the
+read chains it follows, it was 546 to 853.
+
+`across_pg` installs a borrow, a read tree, a write tree and a delete tree on one
+object and checks reads, changes and deletes across the two kinds of chain, the
+exception through a write tree, a middle hop the caller does not read, and a
+three-level tree read and changed only through itself. The chain grid's model
+now asks the read part at a write or delete hop, over a route whose middle row
+one caller reads and another does not.
+
 ## v9.1.0
 
 A composition judges each ancestor once a statement. The policy passes the
