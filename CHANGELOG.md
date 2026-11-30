@@ -9,8 +9,21 @@ test is asked beside the element's, was refused for declaring `track
 visibility` without one. The column is still that of the first `mode` term at
 the top of a permission where there is one, so every specification that
 validated before tracks the column it tracked. A `mode` term inside `every` or
-`none` brackets names none: there a declared row's field of the same name is
-the column the term reads, not the row's.
+`none` brackets names none: those brackets are about the declared rows, whose
+fields can share a column's name.
+
+A column of the row named `v`, read inside brackets a `some` judges element by
+element, is refused. demesne writes the row's columns by their bare names, and
+in the scan of the elements the element is the column `v`, so such a test
+compared the element and not the row's value, and answered without a word. In
+the same way, a column of the row with the name of a field the declared rows
+are read by, read inside `every` or `none` brackets, read the field. Each is
+now refused at validation, naming the term: rename the column, or test it
+outside the brackets. Brackets that read no element are judged after the scan
+and still read the row, except under a composition's `path`, which judges the
+element inside the scan. No specification in demesne's own corpus is refused.
+Qualifying every column the brackets read with its table would lift the
+refusal, and is left for a later release.
 
 ## v9.3.0
 

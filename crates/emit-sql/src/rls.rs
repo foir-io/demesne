@@ -976,6 +976,7 @@ impl Sql<'_> {
         if body.is_empty() {
             return Err(format!("`{}` on {}: its brackets compile to no predicate", t.display(), quote(&obj.name)));
         }
+        judge.refuse_declared_columns(&body, (obj, pm, &scope.body, rels, cust_claim), scope, &t.display())?;
         let decided = self.declared_rows_sql(&self.declared_rows(scope, rels), scope, &body.join(" OR "));
         Ok(vec![match &scope.source {
             DeclaredSource::Table { .. } => decided,
@@ -1010,6 +1011,7 @@ impl Sql<'_> {
         if body.is_empty() {
             return Err(format!("`every {}` on {}: its brackets compile to no predicate", every.var, quote(&obj.name)));
         }
+        self.refuse_declared_columns(&body, (obj, pm, &every.body, rels, cust_claim), every, &format!("every {} … and none where …", every.var))?;
         let rows = self.declared_rows(every, rels);
         let passes = format!(
             "(VALUES ({}), ({})) AS {PASS}(v), LATERAL (SELECT * FROM {rows} WHERE {role} = {PASS}.v OFFSET 0) AS {SLOT}",
@@ -1166,9 +1168,10 @@ impl Sql<'_> {
         if body.is_empty() {
             return Err(format!("`some {}` on {}: its brackets compile to no predicate", scope.var, quote(&obj.name)));
         }
-        let elements = format!("unnest({}.{}) AS demesne_element(v)", obj.table, scope.col);
+        let elements = format!("unnest({}.{}) AS demesne_element({ELEMENT_COLUMN})", obj.table, scope.col);
         let mut bound = self.some_bounds(scope);
         if body.iter().any(|frag| frag.contains(ELEMENT)) {
+            self.refuse_the_element_column(&body, (obj, pm, &scope.body, rels, cust_claim), &t.display())?;
             bound.push(self.some_body(&body));
             return Ok(vec![format!("EXISTS (SELECT 1 FROM {elements} WHERE {})", bound.join(" AND "))]);
         }
@@ -1178,6 +1181,38 @@ impl Sql<'_> {
             format!("EXISTS (SELECT 1 FROM {elements} WHERE {})", bound.join(" AND "))
         };
         Ok(vec![format!("CASE WHEN {bounded} THEN {} ELSE false END", self.some_body_beside(&body))])
+    }
+
+    pub(crate) fn refuse_the_element_column(&self, rendered: &[String], at: Judged<'_>, term: &str) -> R<()> {
+        match self.bare_name(rendered, at, |name| name.eq_ignore_ascii_case(ELEMENT_COLUMN))? {
+            Some(name) => Err(format!(
+                "`{term}` on {}: its brackets read a column named `{name}`, and inside the scan of the elements that name is the element's: rename the column, or test it outside the `some`",
+                quote(&at.0.name)
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn refuse_declared_columns(&self, rendered: &[String], at: Judged<'_>, scope: &demesne_syntax::DeclaredScope, term: &str) -> R<()> {
+        let fields = declared_columns(scope, at.3);
+        match self.bare_name(rendered, at, |name| fields.iter().any(|field| field.eq_ignore_ascii_case(name)))? {
+            Some(name) => Err(format!(
+                "`{term}` on {}: its brackets read a column named `{name}`, and inside them that name is the declared rows' field: rename the column or the field",
+                quote(&at.0.name)
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn bare_name(&self, rendered: &[String], (obj, pm, n, rels, cust_claim): Judged<'_>, taken: impl Fn(&str) -> bool) -> R<Option<String>> {
+        let unhoisted;
+        let frags = if self.hoist.is_some() {
+            unhoisted = self.unhoisted().node_frags(obj, pm, n, rels, cust_claim)?;
+            &unhoisted
+        } else {
+            rendered
+        };
+        Ok(frags.iter().flat_map(|frag| crate::bare::bare_names(frag)).find(|name| taken(name)).map(str::to_string))
     }
 
     fn some_body_beside(&self, body: &[String]) -> String {
@@ -1883,6 +1918,9 @@ pub(crate) fn nearest_own_fn(lookup: &str) -> String {
 }
 
 const PASS: &str = "demesne_pass";
+pub(crate) const ELEMENT_COLUMN: &str = "v";
+
+pub(crate) type Judged<'j> = (&'j Object, &'j Perm, &'j PermNode, &'j Rels<'j>, &'j str);
 
 pub(crate) fn compiled_order(kids: &[PermNode]) -> Vec<&PermNode> {
     let is_some = |k: &&PermNode| k.term().is_some_and(|t| t.some_scope().is_some());
