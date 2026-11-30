@@ -1,44 +1,60 @@
-const REFERENCE: &str = "(CASE WHEN demesne_read_";
-const GUARD_LINES: usize = 8;
+const WITH: &str = "(WITH demesne_read_";
 
-fn inline_end(rest: &str) -> usize {
+fn closing(text: &str) -> usize {
     let (mut depth, mut quoted) = (0usize, false);
-    for (at, c) in rest.char_indices() {
+    for (at, c) in text.char_indices() {
         match c {
             '\'' => quoted = !quoted,
             '(' if !quoted => depth += 1,
-            ')' if !quoted => depth = depth.checked_sub(1).unwrap_or_else(|| panic!("a read's inline form is balanced: {rest:.200}")),
-            _ if !quoted && depth == 0 && rest[at..].starts_with(" END)") => return at,
+            ')' if !quoted => {
+                depth = depth.checked_sub(1).unwrap_or_else(|| panic!("balanced: {text:.200}"));
+                if depth == 0 {
+                    return at;
+                }
+            }
             _ => {}
         }
     }
-    panic!("a read's inline form ends with its CASE: {rest:.200}")
+    panic!("an opening parenthesis closes: {text:.200}")
+}
+
+pub(crate) struct Kept {
+    pub(crate) reads: Vec<(String, String)>,
+    pub(crate) expr: String,
+}
+
+pub(crate) fn kept(statement: &str) -> Option<Kept> {
+    let rest = statement.strip_prefix("(WITH ")?;
+    let end = closing(statement);
+    let (mut list, mut reads) = (&rest[..end - "(WITH ".len()], Vec::new());
+    loop {
+        let (name, after) = list.split_once(" AS MATERIALIZED ")?;
+        let close = closing(after);
+        let sql = after[..=close].strip_prefix("(SELECT ")?.strip_suffix(" AS v)")?;
+        reads.push((name.to_string(), sql.to_string()));
+        list = &after[close + 1..];
+        if let Some(more) = list.strip_prefix(", ") {
+            list = more;
+        } else {
+            return Some(Kept { reads, expr: list.strip_prefix(" SELECT ")?.to_string() });
+        }
+    }
+}
+
+fn expanded(expr: &str, name: &str, sql: &str) -> String {
+    let mention = format!("(SELECT v FROM {name})");
+    ["::jsonb", "::text[]"].iter().fold(expr.to_string(), |e, ty| e.replace(&format!("{mention}{ty}"), sql)).replace(&mention, sql)
 }
 
 pub(crate) fn plain(body: &str) -> String {
-    let mut kept = Vec::new();
-    let mut lines = body.lines();
-    while let Some(line) = lines.next() {
-        let t = line.trim_start();
-        if t.starts_with("IF demesne_read_") && t.ends_with("_at = 0 THEN") {
-            lines.by_ref().take(GUARD_LINES - 1).for_each(drop);
-        } else if !t.starts_with("demesne_read_") {
-            kept.push(line);
-        }
-    }
-    let mut text = kept.join("\n");
-    if body.ends_with('\n') {
-        text.push('\n');
-    }
-    let mut out = String::new();
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find(REFERENCE) {
+    let (mut out, mut rest) = (String::new(), body);
+    while let Some(at) = rest.find(WITH) {
         out.push_str(&rest[..at]);
-        let after = &rest[at..];
-        let open = after.find(" ELSE ").expect("a read's reference names its inline form") + " ELSE ".len();
-        let end = open + inline_end(&after[open..]);
-        out.push_str(&after[open..end]);
-        rest = &after[end + " END)".len()..];
+        let end = at + closing(&rest[at..]);
+        let k = kept(&rest[at..=end]).unwrap_or_else(|| panic!("a statement's reads are a WITH list: {:.200}", &rest[at..]));
+        let expr = k.reads.iter().fold(k.expr, |expr, (name, sql)| expanded(&expr, name, sql));
+        out.push_str(&expr);
+        rest = &rest[end + 1..];
     }
     out.push_str(rest);
     out

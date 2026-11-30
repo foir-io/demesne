@@ -253,7 +253,7 @@ impl Sql<'_> {
             return bound_claim("->>", key);
         }
         let (setting, cast) = self.claims_setting();
-        self.taken(format!("(SELECT current_setting({}, true)::{cast} ->> {})", quote_literal(setting), quote_literal(key)), "text")
+        format!("(SELECT current_setting({}, true)::{cast} ->> {})", quote_literal(setting), quote_literal(key))
     }
 
     pub(crate) fn call_body(&self, select: &str, from: Option<&str>) -> String {
@@ -279,7 +279,7 @@ impl Sql<'_> {
             return bound_claim("->", key);
         }
         let (setting, cast) = self.claims_setting();
-        self.taken(format!("(SELECT (current_setting({}, true)::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key)), "jsonb")
+        format!("(SELECT (current_setting({}, true)::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key))
     }
 
     pub(crate) fn session_claim_object(&self, key: &str) -> String {
@@ -287,7 +287,7 @@ impl Sql<'_> {
             return bound_claim("->", key);
         }
         let (setting, cast) = self.claims_setting();
-        self.taken(format!("(SELECT (NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key)), "jsonb")
+        format!("(SELECT (NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb)", quote_literal(setting), quote_literal(key))
     }
 
     pub(crate) fn session_claim_object_inline(&self, key: &str) -> String {
@@ -295,7 +295,7 @@ impl Sql<'_> {
             return bound_claim("->", key);
         }
         let (setting, cast) = self.claims_setting();
-        self.taken(format!("(NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb", quote_literal(setting), quote_literal(key)), "jsonb")
+        format!("(NULLIF(current_setting({}, true), '')::{cast} -> {})::jsonb", quote_literal(setting), quote_literal(key))
     }
 
     pub(crate) fn session_claim_inline(&self, key: &str) -> String {
@@ -303,7 +303,7 @@ impl Sql<'_> {
             return bound_claim("->>", key) + &self.s.id_cast();
         }
         let (setting, cast) = self.claims_setting();
-        self.taken(format!("(NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)), "text") + &self.s.id_cast()
+        format!("(NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)) + &self.s.id_cast()
     }
 
     #[must_use]
@@ -313,7 +313,7 @@ impl Sql<'_> {
 
     #[must_use]
     pub fn id_claim_set(&self, key: &str) -> String {
-        let set = format!("ARRAY(SELECT e{} FROM jsonb_array_elements_text({}::jsonb) e)", self.s.id_cast(), self.unhoisted().claim(key));
+        let set = format!("ARRAY(SELECT e{} FROM jsonb_array_elements_text({}::jsonb) e)", self.s.id_cast(), self.claim(key));
         self.taken(set, &format!("{}[]", self.s.id_type()))
     }
 
@@ -326,8 +326,7 @@ impl Sql<'_> {
             return bound_claim("->>", key) + &self.s.id_cast();
         }
         let (setting, cast) = self.claims_setting();
-        self.taken(format!("(SELECT NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)), "text")
-            + &self.s.id_cast()
+        format!("(SELECT NULLIF(current_setting({}, true), '')::{cast} ->> {})", quote_literal(setting), quote_literal(key)) + &self.s.id_cast()
     }
 
     pub(crate) fn virtual_levels(&self) -> R<Virtual> {
@@ -1028,7 +1027,7 @@ impl Sql<'_> {
     }
 
     pub(crate) fn held_sql(&self, value: &str, claim: &str) -> String {
-        let held = format!("ARRAY(SELECT e FROM jsonb_array_elements_text({}::jsonb) e)", self.unhoisted().claim(claim));
+        let held = format!("ARRAY(SELECT e FROM jsonb_array_elements_text({}::jsonb) e)", self.claim(claim));
         format!("{value} = ANY({})", self.taken(held, "text[]"))
     }
 

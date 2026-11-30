@@ -113,10 +113,6 @@ impl<'a> Sql<'a> {
         Sql { hoist: Some(hoist), ..*self }
     }
 
-    fn unhoisted(&self) -> Self {
-        Sql { hoist: None, ..*self }
-    }
-
     fn taken(&self, read: String, ty: &str) -> String {
         match self.hoist {
             Some(hoist) if !self.reads_per_call() => hoist.read(read, ty),

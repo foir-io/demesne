@@ -1,8 +1,9 @@
+mod hoisted;
+
 use demesne_emit_sql::{GenFn, Language, Sql};
 use std::collections::{BTreeMap, BTreeSet};
 
-const REFERENCE: &str = "(CASE WHEN demesne_read_";
-const GUARD_LINES: usize = 8;
+const EXPENSIVE: [&str; 2] = ["(SELECT NULLIF(current_setting('request.", "ARRAY(SELECT e"];
 
 fn spec(nested: usize) -> String {
     let hops =
@@ -37,63 +38,6 @@ fn kept_a_statement(f: &GenFn) -> bool {
     f.language == Language::Plpgsql && f.name.contains("_composition_") && f.params.iter().any(|p| p.name == "p_statement")
 }
 
-fn inline_end(rest: &str) -> usize {
-    let (mut depth, mut quoted) = (0usize, false);
-    for (at, c) in rest.char_indices() {
-        match c {
-            '\'' => quoted = !quoted,
-            '(' if !quoted => depth += 1,
-            ')' if !quoted => depth = depth.checked_sub(1).unwrap_or_else(|| panic!("a read's inline form is balanced: {rest:.200}")),
-            _ if !quoted && depth == 0 && rest[at..].starts_with(" END)") => return at,
-            _ => {}
-        }
-    }
-    panic!("a read's inline form ends with its CASE: {rest:.200}")
-}
-
-fn references(text: &str) -> (Vec<(usize, String)>, String) {
-    let (mut found, mut left, mut rest) = (Vec::new(), String::new(), text);
-    while let Some(at) = rest.find(REFERENCE) {
-        left.push_str(&rest[..at]);
-        let after = &rest[at + REFERENCE.len()..];
-        let digits = after.find(|c: char| !c.is_ascii_digit()).expect("a reference names its read");
-        let i: usize = after[..digits].parse().expect("a read's index is a number");
-        let head = format!("_at = 1 THEN demesne_read_{i} ELSE ");
-        assert!(after[digits..].starts_with(&head), "a reference takes its own read: {after:.120}");
-        let inline = &after[digits + head.len()..];
-        let end = inline_end(inline);
-        found.push((i, inline[..end].to_string()));
-        rest = &inline[end + " END)".len()..];
-    }
-    left.push_str(rest);
-    (found, left)
-}
-
-struct Guard {
-    read: usize,
-    assigns: String,
-}
-
-fn guard_at(lines: &[&str], at: usize) -> Option<Guard> {
-    let open = lines[at].trim();
-    let read: usize = open.strip_prefix("IF demesne_read_")?.strip_suffix("_at = 0 THEN")?.parse().ok()?;
-    let want = [
-        "BEGIN".to_string(),
-        format!("demesne_read_{read} := "),
-        format!("demesne_read_{read}_at := 1;"),
-        "EXCEPTION WHEN OTHERS THEN".to_string(),
-        format!("demesne_read_{read}_at := 2;"),
-        "END;".to_string(),
-        "END IF;".to_string(),
-    ];
-    for (k, w) in want.iter().enumerate() {
-        let line = lines.get(at + 1 + k).map(|l| l.trim()).unwrap_or_default();
-        assert!(line.starts_with(w.as_str()), "read {read}'s guard line {k} is `{w}`, not `{line}`");
-    }
-    let assigns = lines[at + 2].trim().strip_prefix(&format!("demesne_read_{read} := "))?.strip_suffix(';')?.to_string();
-    Some(Guard { read, assigns })
-}
-
 fn settings_named(text: &str) -> BTreeSet<String> {
     text.match_indices("current_setting('")
         .filter_map(|(at, open)| text[at + open.len()..].split_once('\'').map(|(name, _)| name.to_string()))
@@ -101,72 +45,85 @@ fn settings_named(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn judgments_checked(f: &GenFn) -> usize {
-    let mut judged = 0;
-    let lines: Vec<&str> = f.body.lines().collect();
-    let declared: BTreeMap<usize, String> = lines
-        .iter()
-        .filter_map(|l| l.trim().strip_prefix("demesne_read_")?.strip_suffix(';').and_then(|d| d.split_once(' ')))
-        .filter(|(i, _)| !i.ends_with("_at"))
-        .map(|(i, ty)| (i.parse().expect("a declared read's index is a number"), ty.to_string()))
-        .collect();
-    assert!(!declared.is_empty(), "{} reads the caller's claims and settings in its judgments", f.name);
-    let mut assigned: BTreeMap<usize, String> = BTreeMap::new();
-    let mut guarded: BTreeSet<usize> = BTreeSet::new();
-    let mut at = 0;
-    while at < lines.len() {
-        if let Some(g) = guard_at(&lines, at) {
-            assert!(declared.contains_key(&g.read), "{}: read {} is declared", f.name, g.read);
-            let first = assigned.entry(g.read).or_insert_with(|| g.assigns.clone());
-            assert_eq!(*first, g.assigns, "{}: every guard of read {} takes the same read", f.name, g.read);
-            guarded.insert(g.read);
-            at += GUARD_LINES;
-            continue;
+fn reads_inline(expr: &str) -> BTreeMap<String, usize> {
+    let mut found = BTreeMap::new();
+    for start in EXPENSIVE {
+        for (at, _) in expr.match_indices(start) {
+            let close = at + closing(&expr[at..]);
+            *found.entry(expr[at..=close].to_string()).or_insert(0) += 1;
         }
-        let t = lines[at].trim();
-        at += 1;
-        if t.starts_with("demesne_read_") {
-            continue;
-        }
-        let (named, left) = references(t);
-        if t.starts_with("demesne_ok := ") && !t.starts_with("demesne_ok := substr(") {
-            judged += 1;
-            let wanted: BTreeSet<usize> = named.iter().map(|(i, _)| *i).collect();
-            assert_eq!(wanted, guarded, "{}: the guards right above a judgment take exactly the reads it names:\n{t:.300}", f.name);
-            assert!(!left.contains("current_setting("), "{}: a judgment reads a setting only through its read: {left:.300}", f.name);
-        } else {
-            assert!(named.is_empty(), "{}: only a judgment names a read: {t:.200}", f.name);
-        }
-        for (i, inline) in &named {
-            let taken = assigned.get(i).unwrap_or_else(|| panic!("{}: read {i} is taken before it is named", f.name));
-            assert!(
-                inline == taken || *inline == format!("(SELECT {taken})"),
-                "{}: read {i} falls back to the read its guard takes: {inline} against {taken}",
-                f.name
-            );
-        }
-        guarded.clear();
     }
-    let reads: BTreeSet<&String> = assigned.values().collect();
-    assert_eq!(reads.len(), assigned.len(), "{}: two reads never take the same setting the same way: {assigned:#?}", f.name);
-    assert_eq!(assigned.keys().collect::<Vec<_>>(), declared.keys().collect::<Vec<_>>(), "{}: every declared read is taken", f.name);
-    judged
+    found
+}
+
+fn closing(text: &str) -> usize {
+    let open = text.find('(').expect("a read opens a parenthesis");
+    let (mut depth, mut quoted) = (0usize, false);
+    for (at, c) in text.char_indices().skip(open) {
+        match c {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("a read closes: {text:.200}")
+}
+
+fn statement_checked(f: &GenFn, judged: &str) -> usize {
+    let Some(k) = hoisted::kept(judged) else {
+        let twice: Vec<_> = reads_inline(judged).into_iter().filter(|(_, n)| *n > 1).collect();
+        assert!(twice.is_empty(), "{}: a statement that keeps no read names none twice: {twice:?}", f.name);
+        return 0;
+    };
+    let inline = reads_inline(&k.expr);
+    for (name, sql) in &k.reads {
+        let named = k.expr.matches(&format!("(SELECT v FROM {name})")).count();
+        assert!(named > 1, "{}: {name} is kept only because the statement names it more than once, not {named}", f.name);
+        assert!(EXPENSIVE.iter().any(|e| sql.starts_with(e)), "{}: only a setting or a held list is kept: {sql:.120}", f.name);
+        assert!(!inline.contains_key(sql), "{}: a kept read is never also read inline in its statement: {sql:.120}", f.name);
+    }
+    let twice: Vec<_> = inline.into_iter().filter(|(_, n)| *n > 1).collect();
+    assert!(twice.is_empty(), "{}: a read the statement names twice is kept: {twice:?}", f.name);
+    assert!(!k.expr.contains("WITH demesne_read_"), "{}: one WITH a statement", f.name);
+    k.reads.len()
+}
+
+fn body_checked(f: &GenFn) -> (usize, usize) {
+    let (mut judged, mut kept) = (0, 0);
+    for line in f.body.lines().map(str::trim) {
+        if let Some(statement) = line.strip_prefix("demesne_ok := ").filter(|l| !l.starts_with("substr(")).and_then(|l| l.strip_suffix(';')) {
+            judged += 1;
+            kept += statement_checked(f, statement);
+        } else {
+            assert!(!line.contains("demesne_read_"), "{}: only a judgment keeps a read: {line:.200}", f.name);
+        }
+    }
+    assert!(!hoisted::plain(&f.body).contains("demesne_read_"), "{}: every kept read expands back to the read", f.name);
+    (judged, kept)
 }
 
 #[test]
-fn a_composition_reads_each_setting_once_a_call_and_only_before_a_judgment_that_names_it() {
+fn a_composition_reads_a_setting_named_twice_in_a_judgment_once_for_that_judgment() {
     for nested in [0, 1] {
         let (defs, policies) = emitted(nested);
         assert!(!policies.contains("demesne_read_"), "a policy reads its settings once a statement as it did");
-        let mut judged = 0;
+        let (mut judged, mut kept) = (0, 0);
         for f in &defs {
             if !kept_a_statement(f) {
                 assert!(!f.create_sql().contains("demesne_read_"), "{} keeps no read of its own:\n{}", f.name, f.create_sql());
                 continue;
             }
-            judged += judgments_checked(f);
+            let (j, k) = body_checked(f);
+            judged += j;
+            kept += k;
         }
-        assert!(judged >= 6, "the grid judged ancestors and hops in every chain, nested {nested}: {judged}");
+        assert!(judged >= 6 && kept >= 6, "the grid judged ancestors and hops, and kept the settings they name twice, nested {nested}: {judged}, {kept}");
     }
 }
 

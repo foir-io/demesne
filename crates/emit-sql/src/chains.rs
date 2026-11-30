@@ -127,13 +127,9 @@ fn settings_reached<'t>(fns: &[GenFn], texts: &'t [String], from: usize) -> BTre
 }
 
 fn memo_head(names: &BTreeSet<&str>, head: &str) -> (String, String) {
-    let copies: Vec<(String, String)> = names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| (quote_literal(&format!("{head}_{i}")), format!("coalesce(current_setting({}, true), '')", quote_literal(name))))
-        .collect();
     let (mut changed, mut kept) = (String::new(), String::new());
-    for (copy, read) in &copies {
+    for (i, name) in names.iter().enumerate() {
+        let (copy, read) = (quote_literal(&format!("{head}_{i}")), format!("coalesce(current_setting({}, true), '')", quote_literal(name)));
         write!(changed, " OR current_setting({copy}, true) IS DISTINCT FROM {read}").expect("fmt::Write for String never fails");
         writeln!(kept, "        demesne_set := set_config({copy}, {read}, true);").expect("fmt::Write for String never fails");
     }
@@ -145,8 +141,8 @@ pub(crate) fn memo_heads(mut fns: Vec<GenFn>, schema: &str) -> Vec<GenFn> {
     let heads: Vec<Option<(String, String)>> = (0..fns.len())
         .map(|i| {
             fns[i].body.contains(MEMO_HEAD_CHANGED).then(|| {
-                let head = memo_setting(schema, &fns[i].name).expect("a function whose body keeps a memo has a plain memo setting");
-                memo_head(&settings_reached(&fns, &texts, i), &format!("{head}_head"))
+                let memo = memo_setting(schema, &fns[i].name).expect("a function whose body keeps a memo has a plain memo setting");
+                memo_head(&settings_reached(&fns, &texts, i), &format!("{memo}_head"))
             })
         })
         .collect();
@@ -165,37 +161,32 @@ struct MemoArm {
     path: Option<String>,
 }
 
-fn found_on(path: Option<&String>, hoist: &Hoist) -> String {
+fn found_on(path: Option<&String>) -> String {
     match path {
-        Some(path) => format!(
-            "IF demesne_ok THEN\n{}        IF ({path}) THEN\n          RETURN true;\n        END IF;\n      END IF;",
-            hoist.taken_before(path, "        ")
-        ),
+        Some(path) => format!("IF demesne_ok THEN\n        IF ({path}) THEN\n          RETURN true;\n        END IF;\n      END IF;"),
         None => "IF demesne_ok THEN\n        RETURN true;\n      END IF;".to_string(),
     }
 }
 
-fn memo_body(setting: Option<&str>, required: &[String], arms: &[MemoArm], hoist: &Hoist) -> String {
+fn memo_body(setting: Option<&str>, required: &[String], arms: &[MemoArm]) -> String {
     let required = required.join(" OR ");
     let paths = arms.iter().any(|arm| arm.path.is_some());
-    let reads = hoist.declared();
     let mut b = match setting {
-        Some(setting) => memo_preamble(&quote_literal(setting), &required, paths, &reads),
+        Some(setting) => memo_preamble(&quote_literal(setting), &required, paths),
         None => format!(
-            "#variable_conflict use_column\nDECLARE\n  demesne_ok boolean;\n  {ROUTE} record;\n{reads}BEGIN\n  IF {required} THEN\n    RETURN NULL;\n  END IF;\n"
+            "#variable_conflict use_column\nDECLARE\n  demesne_ok boolean;\n  {ROUTE} record;\nBEGIN\n  IF {required} THEN\n    RETURN NULL;\n  END IF;\n"
         ),
     };
     for arm in arms {
         match setting {
-            Some(setting) => b.push_str(&memo_arm(&quote_literal(setting), arm, paths, hoist)),
+            Some(setting) => b.push_str(&memo_arm(&quote_literal(setting), arm, paths)),
             None => write!(
                 b,
-                "  IF p_access = {access} THEN\n    FOR {ROUTE} IN {routes} LOOP\n{taken}      demesne_ok := {admits};\n      {found}\n    END LOOP;\n    RETURN false;\n  END IF;\n",
+                "  IF p_access = {access} THEN\n    FOR {ROUTE} IN {routes} LOOP\n      demesne_ok := {admits};\n      {found}\n    END LOOP;\n    RETURN false;\n  END IF;\n",
                 access = quote_literal(arm.access),
                 routes = arm.routes,
-                taken = hoist.taken_before(&arm.admits, "      "),
                 admits = arm.admits,
-                found = found_on(arm.path.as_ref(), hoist),
+                found = found_on(arm.path.as_ref()),
             )
             .expect("fmt::Write for String never fails"),
         }
@@ -235,7 +226,7 @@ fn slot_parts(slots: &str, path_slots: &str, paths: bool) -> (String, String, St
     }
 }
 
-fn memo_preamble(setting: &str, required: &str, paths: bool, reads: &str) -> String {
+fn memo_preamble(setting: &str, required: &str, paths: bool) -> String {
     let base = setting.trim_matches('\'');
     let (slots, path_slots, head_setting) = (quote_literal(&format!("{base}_")), quote_literal(&format!("{base}_p")), quote_literal(&format!("{base}_head")));
     let once = quote_literal(&format!("{base}_once"));
@@ -255,7 +246,7 @@ DECLARE
   demesne_found integer;
   demesne_ok boolean;
   {ROUTE} record;
-{reads}BEGIN
+BEGIN
   IF {required} THEN
     RETURN NULL;
   END IF;
@@ -303,9 +294,8 @@ const ANCESTORS_BESIDE_PATHS: Kept<'static> =
 const PATHS: Kept<'static> =
     Kept { slot: "demesne_paths", name: "demesne_paths_name", on: "demesne_paths_on", off: "CASE WHEN demesne_on THEN 'p' ELSE '-' END" };
 
-fn remembered(setting: &str, access: &str, (marker, key): (&str, &str), judged: &str, pad: &str, (kept, hoist): (&Kept<'_>, &Hoist)) -> String {
+fn remembered(setting: &str, access: &str, (marker, key): (&str, &str), judged: &str, pad: &str, kept: &Kept<'_>) -> String {
     let Kept { slot, name, on, off } = kept;
-    let taken = hoist.taken_before(judged, &format!("{pad}  "));
     format!(
         "{pad}demesne_found := 0;
 {pad}IF {on} THEN
@@ -319,7 +309,7 @@ fn remembered(setting: &str, access: &str, (marker, key): (&str, &str), judged: 
 {pad}    {slot} := set_config({name}, {slot}, true);
 {pad}  END IF;
 {pad}ELSE
-{taken}{pad}  demesne_ok := {judged};
+{pad}  demesne_ok := {judged};
 {pad}  IF {on} THEN
 {pad}    IF length({slot}) - length(replace({slot}, chr(4), '')) < {MEMO_ENTRIES} THEN
 {pad}      {slot} := {slot} || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
@@ -336,14 +326,14 @@ fn remembered(setting: &str, access: &str, (marker, key): (&str, &str), judged: 
     )
 }
 
-fn memo_arm(setting: &str, arm: &MemoArm, paths: bool, hoist: &Hoist) -> String {
+fn memo_arm(setting: &str, arm: &MemoArm, paths: bool) -> String {
     let access = quote_literal(arm.access);
     let ancestors = if paths { &ANCESTORS_BESIDE_PATHS } else { &ANCESTORS };
-    let ancestor = remembered(setting, &access, ("chr(5)", &format!("{ROUTE}.demesne_ancestor::text")), &arm.admits, "      ", (ancestors, hoist));
+    let ancestor = remembered(setting, &access, ("chr(5)", &format!("{ROUTE}.demesne_ancestor::text")), &arm.admits, "      ", ancestors);
     let found = match &arm.path {
         Some(path) => format!(
             "      IF demesne_ok THEN\n{}        IF demesne_ok THEN\n          RETURN true;\n        END IF;\n      END IF;\n",
-            remembered(setting, &access, ("chr(7)", &format!("{ROUTE}.demesne_path")), &format!("({path})"), "        ", (&PATHS, hoist))
+            remembered(setting, &access, ("chr(7)", &format!("{ROUTE}.demesne_path")), &format!("({path})"), "        ", &PATHS)
         ),
         None => "      IF demesne_ok THEN\n        RETURN true;\n      END IF;\n".to_string(),
     };
@@ -427,9 +417,7 @@ fn asked_inside(text: &str, call: &str, inside: &str, bound: &Bound) -> Option<S
     let (mut out, mut rest, mut changed) = (String::new(), text, false);
     while let Some(at) = rest.find(call) {
         let after = &rest[at + call.len()..];
-        let own = arguments(after).is_some_and(|(args, _)| {
-            args.get(bound.argument).is_some_and(|arg| bound.claims.iter().any(|claim| claim == arg || crate::hoist::inline_of(arg) == Some(claim.as_str())))
-        });
+        let own = arguments(after).is_some_and(|(args, _)| args.get(bound.argument).is_some_and(|arg| bound.claims.iter().any(|claim| claim == arg)));
         out.push_str(&rest[..at]);
         out.push_str(if own { inside } else { call });
         changed |= own;
@@ -531,7 +519,7 @@ impl<'a> Sql<'a> {
         let required: Vec<String> = params.iter().map(|p| format!("{} IS NULL", p.name)).collect();
         let schema = self.s.definer_schema();
         let setting = memo_setting(schema, &name);
-        let body = memo_body(setting.as_deref(), &required, &memo_arms, &hoist);
+        let body = memo_body(setting.as_deref(), &required, &memo_arms);
         let passed: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let earlier = GenFn {
             name: name.clone(),
@@ -580,7 +568,6 @@ impl<'a> Sql<'a> {
             if pred.is_empty() {
                 continue;
             }
-            let memo_pred = if never { pred.clone() } else { judge.hoisting(hoist).op_predicate(&base, op, virt)? };
             let admits_of = |pred: &str, ancestor: &str| {
                 format!("EXISTS (SELECT 1 FROM {} WHERE {}.{} = {ancestor} AND ({pred}){possibly})", obj.table, obj.table, obj.pk())
             };
@@ -607,8 +594,19 @@ impl<'a> Sql<'a> {
                     "SELECT e.{} AS demesne_ancestor{selected_path} FROM {} e WHERE e.{} = p_{}_id{kind_filter}",
                     vc.parent_col, vc.table, vc.child_col, obj.name
                 ),
-                admits: admits_of(&memo_pred, &format!("{ROUTE}.demesne_ancestor")),
-                path: path_of(self.judged(None, upper).hoisting(hoist), &format!("{ROUTE}.demesne_path"))?,
+                admits: if never {
+                    admits_of(&pred, &format!("{ROUTE}.demesne_ancestor"))
+                } else {
+                    let judge = judge.hoisting(hoist);
+                    hoist.once_a_statement(|| Ok::<_, String>(admits_of(&judge.op_predicate(&base, op, virt)?, &format!("{ROUTE}.demesne_ancestor"))))?
+                },
+                path: match &vc.path {
+                    Some(_) => {
+                        let judge = self.judged(None, upper).hoisting(hoist);
+                        Some(hoist.once_a_statement(|| path_of(judge, &format!("{ROUTE}.demesne_path")).map(Option::unwrap_or_default))?)
+                    }
+                    None => None,
+                },
             });
         }
         Ok((arms, memo_arms))
@@ -772,25 +770,5 @@ mod tests {
             None,
             "the claim in another position binds nothing"
         );
-    }
-
-    #[test]
-    fn a_claim_read_once_a_call_asks_the_copy_only_when_its_inline_form_is_the_callers_own() {
-        let own = "(CASE WHEN demesne_read_3_at = 1 THEN demesne_read_3 ELSE (SELECT claim('sub')) END)";
-        let text = format!("auth.f({own}, row.id)");
-        assert_eq!(
-            asked_inside(&text, "auth.f(", "auth.f_inside(", &bound()).expect("the read is the caller's own claim"),
-            format!("auth.f_inside({own}, row.id)")
-        );
-        for other in [
-            "(CASE WHEN demesne_read_3_at = 1 THEN demesne_read_3 ELSE (SELECT claim('other')) END)",
-            "(CASE WHEN demesne_read_3_at = 1 THEN demesne_read_4 ELSE (SELECT claim('sub')) END)",
-            "(CASE WHEN demesne_read_3_at = 1 THEN p_principal ELSE (SELECT claim('sub')) END)",
-            "(CASE WHEN demesne_read_3_at = 2 THEN demesne_read_3 ELSE (SELECT claim('sub')) END)",
-            "(CASE WHEN demesne_read__at = 1 THEN demesne_read_ ELSE (SELECT claim('sub')) END)",
-            "(CASE WHEN demesne_read_3_at = 1 THEN demesne_read_3 ELSE (SELECT claim('sub')) END) OR true",
-        ] {
-            assert_eq!(asked_inside(&format!("auth.f({other}, row.id)"), "auth.f(", "auth.f_inside(", &bound()), None, "{other}");
-        }
     }
 }

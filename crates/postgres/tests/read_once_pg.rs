@@ -30,7 +30,7 @@ fn spec(rows: &str, auth: &str) -> String {
         )
     };
     format!(
-        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation lent: member via composition doc_routes(below_id, above_id) where chain = \"lend\" slot field from param path route along {}\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {}\n  relation under_write: member via composition doc_routes(below_id, above_id) where chain = \"under_write\" path route along {}\n  permission view = {} @rls maps select\n  permission edit = {} and {} @rls maps update blind\n}}\n",
+        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation owner: member via owner_id\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation lent: member via composition doc_routes(below_id, above_id) where chain = \"lend\" slot field from param path route along {}\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {}\n  relation under_write: member via composition doc_routes(below_id, above_id) where chain = \"under_write\" path route along {}\n  permission view = owner + {} @rls maps select\n  permission edit = {} and (owner + {}) @rls maps update blind\n}}\n",
         hops("@holds_at(doc_id, rule slot field for select)"),
         hops("@holds_at(doc_id, rule for select)"),
         hops("@holds_at(doc_id, rule for update)"),
@@ -47,8 +47,8 @@ fn connect() -> Client {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reads {
-    OnceACall,
-    EachTimeInline,
+    OnceAStatement,
+    WhereNamed,
 }
 
 struct Installed {
@@ -57,12 +57,14 @@ struct Installed {
 }
 
 const DATA: &str = "
-    INSERT INTO docs VALUES
+    INSERT INTO docs VALUES ('a_mine', 'e1', '{}', '', 'ann'), ('b_mine', 'e1', '{read.lend}', '', 'zed'), ('t_mine', 'e1', '{read.tree}', '', 'zed');
+    INSERT INTO docs (id, estate_id, rules_live, note) VALUES
       ('a_own', 'e1', '{read.edge,write.edge}', ''), ('a_none', 'e1', '{}', ''), ('a_other', 'e1', '{other.x}', ''), ('a_far', 'e2', '{read.edge}', ''),
       ('b_own', 'e1', '{read.lend}', ''), ('b_none', 'e1', '{read.lend}', ''), ('b_other', 'e1', '{read.lend}', ''),
       ('t_live', 'e1', '{read.tree,write.tree}', ''), ('t_claim', 'e1', '{read.tree}', ''), ('t_bare', 'e1', '{read.tree}', ''), ('t_far', 'e1', '{read.tree}', ''),
       ('w_own', 'e1', '{read.edge,write.tree}', ''), ('w_none', 'e1', '{read.edge,write.tree}', '');
     INSERT INTO doc_shares VALUES ('ann', 'a_own', 'read.edge'), ('ann', 'a_own', 'write.edge'), ('ann', 'a_far', 'read.edge'), ('ann', 'w_own', 'read.edge'), ('ann', 'w_none', 'read.edge');
+    INSERT INTO doc_routes VALUES ('b_mine', 'a_mine', 'lend', 'f1', 'l_mine'), ('t_mine', 'a_mine', 'under', '', 'u_mine');
     INSERT INTO doc_routes VALUES
       ('b_own', 'a_own', 'lend', 'f1', 'l_own'), ('b_none', 'a_none', 'lend', 'f1', 'l_none'), ('b_other', 'a_other', 'lend', 'f1', 'l_other'),
       ('t_live', 'a_own', 'under', '', 'u_live'), ('t_claim', 'a_own', 'under', '', 'u_claim'), ('t_bare', 'a_none', 'under', '', 'u_bare'), ('t_far', 'a_far', 'under', '', 'u_far'),
@@ -81,18 +83,18 @@ fn install(db: &mut Client, tag: &str, reads: Reads) -> Installed {
     let sql = demesne_emit_sql::Sql::new(&s);
     let (defs, rls) = (sql.emit_definers().expect("the definers compile"), sql.emit_rls().expect("the policies compile"));
     let definers = demesne_emit_sql::definers_sql(&defs);
-    assert!(definers.contains("_at = 1 THEN demesne_read_"), "the chains read their settings once a call");
+    assert!(definers.contains("(WITH demesne_read_0 AS MATERIALIZED (SELECT "), "the chains read a setting a judgment names twice once for it");
     let definers = match reads {
-        Reads::OnceACall => definers,
-        Reads::EachTimeInline => hoisted::plain(&definers),
+        Reads::OnceAStatement => definers,
+        Reads::WhereNamed => hoisted::plain(&definers),
     };
     let kept = definers.find("demesne_read_").map(|at| definers[at.saturating_sub(200)..(at + 80).min(definers.len())].to_string());
-    assert_eq!(kept.is_some(), reads == Reads::OnceACall, "read in each judgment, no function keeps a read: {kept:?}");
+    assert_eq!(kept.is_some(), reads == Reads::OnceAStatement, "read where named, no judgment keeps a read: {kept:?}");
     db.batch_execute(&format!(
         "DROP SCHEMA IF EXISTS {rows} CASCADE; DROP SCHEMA IF EXISTS {auth} CASCADE; CREATE SCHEMA {rows}; CREATE SCHEMA {auth};
          DO $$ BEGIN CREATE ROLE {CALLER} NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
          SET search_path = {rows};
-         CREATE TABLE docs (id text PRIMARY KEY, estate_id text, rules_live text[], note text);
+         CREATE TABLE docs (id text PRIMARY KEY, estate_id text, rules_live text[], note text, owner_id text DEFAULT 'zed');
          CREATE TABLE doc_shares (member_id text, doc_id text, rule text);
          CREATE TABLE doc_routes (below_id text, above_id text, chain text, field text, route text);
          CREATE TABLE route_hops (route text, doc_id text, rule text, kind text, field text);
@@ -134,7 +136,10 @@ fn as_caller(tx: &mut Transaction<'_>, claims: Option<&str>, slots: Option<&str>
     tx.batch_execute(&format!("{} {} SET LOCAL ROLE {CALLER};", set("request.jwt.claims", claims), set("request.rule_slots", slots))).expect("the caller");
 }
 
-const DOCS: [&str; 13] = ["a_own", "a_none", "a_other", "a_far", "b_own", "b_none", "b_other", "t_live", "t_claim", "t_bare", "t_far", "w_own", "w_none"];
+const DOCS: [&str; 16] = [
+    "a_mine", "b_mine", "t_mine", "a_own", "a_none", "a_other", "a_far", "b_own", "b_none", "b_other", "t_live", "t_claim", "t_bare", "t_far", "w_own",
+    "w_none",
+];
 const RELATIONS: [(&str, &str); 3] = [("lent", ", 'f1'"), ("under", ""), ("under_write", "")];
 
 fn direct_calls(auth: &str) -> Vec<(String, String)> {
@@ -173,21 +178,21 @@ fn outcomes(db: &mut Client, at: &Installed) -> BTreeMap<(String, String), Outco
 
 #[test]
 #[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
-fn a_setting_read_once_a_call_answers_and_raises_as_reading_it_in_each_judgment_does() {
+fn a_setting_read_once_a_statement_answers_and_raises_as_reading_it_where_named_does() {
     let mut db = connect();
-    let once = install(&mut db, "once", Reads::OnceACall);
-    let inline = install(&mut db, "inline", Reads::EachTimeInline);
+    let once = install(&mut db, "once", Reads::OnceAStatement);
+    let inline = install(&mut db, "inline", Reads::WhereNamed);
     let (got, want) = (outcomes(&mut db, &once), outcomes(&mut db, &inline));
     once.remove(&mut db);
     inline.remove(&mut db);
     let differ: Vec<_> = got.iter().filter(|(k, v)| want.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone(), want.get(k).cloned())).collect();
-    assert!(differ.is_empty(), "every call answers or raises alike, read once a call and read in each judgment: {differ:#?}");
+    assert!(differ.is_empty(), "every call answers or raises alike, read once a statement and read where named: {differ:#?}");
     let issued: Vec<&Outcome> = got.iter().filter(|((label, _), _)| label == "as issued").map(|(_, v)| v).collect();
     assert!(issued.contains(&&Ok("true".into())) && issued.contains(&&Ok("false".into())), "as issued, the grid both admits and refuses");
     assert_eq!(
         got.get(&("as issued".into(), "the policy reads".into())),
-        Some(&Ok("a_own,b_own,t_claim,t_live,w_none,w_own".into())),
-        "ann reads what she is shared, lent and under, in her own estate only"
+        Some(&Ok("a_mine,a_own,b_mine,b_own,t_claim,t_live,t_mine,w_none,w_own".into())),
+        "ann reads what she owns, is shared, lent and under, in her own estate only"
     );
     for (label, _, _) in SETTINGS.iter().skip(1) {
         let calls: Vec<&Outcome> = got.iter().filter(|((l, what), _)| l == label && !what.starts_with("the policy")).map(|(_, v)| v).collect();

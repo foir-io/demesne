@@ -1632,20 +1632,19 @@ as every function demesne emits is. A definers schema or function whose name is
 not in lower case keeps no memo, since a setting's name is folded to lower case
 and two such names could meet.
 
-A chain's function also reads each claim and setting its judgments need once a
-call, not once a judgment. Inside the function each judgment is a statement of
-its own, and Postgres evaluates each read of a setting in it on its own: a rule
-that reads `rules_held` and a `request.<name>` setting in an ancestor's check
-and again at each hop parses the claims and the setting several times a call.
-Where each row has its own ancestor, the memo answers nothing, so every call
-pays for all of them, and the cost grows with the size of the claims and the
-settings. So the function takes each distinct read the first time a judgment in
-the call needs it, keeps it in a variable, and the judgments read the variable.
-That is exact: within a call nothing is written but demesne's own `demesne.*`
-settings, as the memo already relies on. A read that raises, such as claims that
-are not JSON or a `rules_held` that is not an array, is not kept: the judgments
-then read it inline, so it raises only where a judgment reaches it, as before.
-The policy is unchanged, since it reads each setting once a statement already.
+Within each of its judgments, a chain's function reads a `request.<name>`
+setting, or a held-rules list from the claims, once, however many times the
+judgment names it. Postgres evaluates each read of a setting in a statement on
+its own, so a judgment that asks an element's slots three times, and a hop's
+judgment that asks them again for each hop, parsed the setting each time it
+reached it, at a cost that grows with the setting's size. A read the judgment
+names more than once is now a `MATERIALIZED` common table expression of that
+statement, which Postgres evaluates the first time the judgment reaches it and
+not at all if it never does; a read named once stays where it is. So a judgment
+reads nothing it would not have read before, raises only where it did, and a
+rule that admits on its first branch never parses a setting its later branches
+ask. The claims' own fields are read inline as before, and the policies are
+unchanged.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it

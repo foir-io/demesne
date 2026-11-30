@@ -5,103 +5,81 @@ const READ: &str = "demesne_read";
 
 #[derive(Debug, Default)]
 pub(crate) struct Hoist {
-    reads: Mutex<Vec<Read>>,
+    statement: Mutex<Statement>,
+}
+
+#[derive(Debug, Default)]
+struct Statement {
+    reads: Vec<Read>,
+    kept: Option<Vec<usize>>,
 }
 
 #[derive(Debug)]
 struct Read {
     sql: String,
     ty: String,
+    named: usize,
 }
 
 impl Hoist {
     pub(crate) fn read(&self, sql: String, ty: &str) -> String {
-        let mut reads = self.reads.lock().expect("the reads lock poisoned");
-        let i = if let Some(i) = reads.iter().position(|r| r.sql == sql) {
+        let mut st = self.statement.lock().expect("the statement's reads lock poisoned");
+        let i = if let Some(i) = st.reads.iter().position(|r| r.sql == sql) {
             i
         } else {
-            reads.push(Read { sql, ty: ty.to_string() });
-            reads.len() - 1
+            st.reads.push(Read { sql, ty: ty.to_string(), named: 0 });
+            st.reads.len() - 1
         };
-        format!("(CASE WHEN {} {READ}_{i} ELSE {} END)", taken(i), reads[i].sql)
-    }
-
-    pub(crate) fn declared(&self) -> String {
-        let mut b = String::new();
-        for (i, r) in self.reads.lock().expect("the reads lock poisoned").iter().enumerate() {
-            write!(b, "  {READ}_{i} {};\n  {READ}_{i}_at smallint := 0;\n", r.ty).expect("fmt::Write for String never fails");
-        }
-        b
-    }
-
-    pub(crate) fn taken_before(&self, judged: &str, pad: &str) -> String {
-        let mut b = String::new();
-        for (i, r) in self.reads.lock().expect("the reads lock poisoned").iter().enumerate().filter(|(i, _)| judged.contains(&taken(*i))) {
-            write!(
-                b,
-                "{pad}IF {READ}_{i}_at = 0 THEN
-{pad}  BEGIN
-{pad}    {READ}_{i} := {};
-{pad}    {READ}_{i}_at := 1;
-{pad}  EXCEPTION WHEN OTHERS THEN
-{pad}    {READ}_{i}_at := 2;
-{pad}  END;
-{pad}END IF;
-",
-                bare(&r.sql)
-            )
-            .expect("fmt::Write for String never fails");
-        }
-        b
-    }
-}
-
-pub(crate) fn inline_of(arg: &str) -> Option<&str> {
-    let rest = arg.strip_prefix("(CASE WHEN ")?.strip_prefix(READ)?.strip_prefix('_')?;
-    let digits = rest.find(|c: char| !c.is_ascii_digit()).filter(|&n| n > 0)?;
-    let i = &rest[..digits];
-    let inline = rest[digits..].strip_prefix(&format!("_at = 1 THEN {READ}_{i} ELSE "))?.strip_suffix(" END)")?;
-    Some(inline)
-}
-
-fn bare(sql: &str) -> &str {
-    let Some(inner) = sql.strip_prefix("(SELECT ").and_then(|s| s.strip_suffix(')')) else { return sql };
-    let (mut depth, mut quoted) = (0usize, false);
-    for c in inner.chars() {
-        match c {
-            '\'' => quoted = !quoted,
-            '(' if !quoted => depth += 1,
-            ')' if !quoted => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return sql,
-            },
-            _ => {}
+        match &st.kept {
+            None => {
+                st.reads[i].named += 1;
+                st.reads[i].sql.clone()
+            }
+            Some(kept) if kept.contains(&i) => format!("(SELECT v FROM {READ}_{i})::{}", st.reads[i].ty),
+            Some(_) => st.reads[i].sql.clone(),
         }
     }
-    if depth == 0 && !quoted && !inner.contains(" FROM ") { inner } else { sql }
-}
 
-fn taken(i: usize) -> String {
-    format!("{READ}_{i}_at = 1 THEN")
+    pub(crate) fn once_a_statement<E>(&self, mut render: impl FnMut() -> Result<String, E>) -> Result<String, E> {
+        *self.statement.lock().expect("the statement's reads lock poisoned") = Statement::default();
+        render()?;
+        let mut st = self.statement.lock().expect("the statement's reads lock poisoned");
+        st.kept = Some(st.reads.iter().enumerate().filter(|(_, r)| r.named > 1).map(|(i, _)| i).collect());
+        drop(st);
+        let text = render()?;
+        let st = self.statement.lock().expect("the statement's reads lock poisoned");
+        let mut with = String::new();
+        for i in st.kept.iter().flatten() {
+            let sep = if with.is_empty() { "" } else { ", " };
+            write!(with, "{sep}{READ}_{i} AS MATERIALIZED (SELECT {} AS v)", st.reads[*i].sql).expect("fmt::Write for String never fails");
+        }
+        Ok(if with.is_empty() { text } else { format!("(WITH {with} SELECT {text})") })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::bare;
+    use super::Hoist;
+
+    const SLOTS: &str = "(SELECT NULLIF(current_setting('r.s', true), '')::jsonb)";
+    const HELD: &str = "ARRAY(SELECT e FROM x e)";
 
     #[test]
-    fn a_read_is_taken_bare_only_when_its_sub_select_is_the_whole_of_it() {
-        assert_eq!(bare("(SELECT current_setting('c', true)::json ->> 'sub')"), "current_setting('c', true)::json ->> 'sub'");
-        assert_eq!(bare("(SELECT NULLIF(current_setting('r.s', true), '')::jsonb)"), "NULLIF(current_setting('r.s', true), '')::jsonb");
-        assert_eq!(bare("(SELECT current_setting('c', true)::json ->> ')(')"), "current_setting('c', true)::json ->> ')('");
-        for kept in [
-            "ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('c', true)::json ->> 'held')::jsonb) e)",
-            "(SELECT a) || (SELECT b)",
-            "(SELECT x FROM t)",
-            "(SELECT current_setting('c', true)::json ->> 'k'",
-            "(NULLIF(current_setting('c', true), '')::json ->> 'sub')",
-        ] {
-            assert_eq!(bare(kept), kept, "{kept}");
-        }
+    fn a_read_named_twice_in_a_statement_is_read_once_for_it_and_one_named_once_stays_inline() {
+        let hoist = Hoist::default();
+        let judged = hoist
+            .once_a_statement(|| -> Result<String, ()> {
+                let (slots, held) = (hoist.read(SLOTS.into(), "jsonb"), hoist.read(HELD.into(), "text[]"));
+                Ok(format!("a = ANY({held}) AND jsonb_typeof({slots}) = 'object' AND {} -> k", hoist.read(SLOTS.into(), "jsonb")))
+            })
+            .expect("the statement renders");
+        assert_eq!(
+            judged,
+            format!(
+                "(WITH demesne_read_0 AS MATERIALIZED (SELECT {SLOTS} AS v) SELECT a = ANY({HELD}) AND jsonb_typeof((SELECT v FROM demesne_read_0)::jsonb) = 'object' AND (SELECT v FROM demesne_read_0)::jsonb -> k)"
+            )
+        );
+        let alone = hoist.once_a_statement(|| -> Result<String, ()> { Ok(format!("{} -> k", hoist.read(SLOTS.into(), "jsonb"))) }).expect("renders");
+        assert_eq!(alone, format!("{SLOTS} -> k"), "each statement counts afresh, and a read it names once stays inline");
     }
 }

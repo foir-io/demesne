@@ -363,14 +363,6 @@ DECLARE
   demesne_found integer;
   demesne_ok boolean;
   demesne_route record;
-  demesne_read_0 text;
-  demesne_read_0_at smallint := 0;
-  demesne_read_1 jsonb;
-  demesne_read_1_at smallint := 0;
-  demesne_read_2 text[];
-  demesne_read_2_at smallint := 0;
-  demesne_read_3 text;
-  demesne_read_3_at smallint := 0;
 BEGIN
   IF p_doc_id IS NULL OR p_access IS NULL OR p_slot IS NULL THEN
     RETURN NULL;
@@ -426,39 +418,7 @@ BEGIN
           demesne_slot := set_config(demesne_slot_name, demesne_slot, true);
         END IF;
       ELSE
-        IF demesne_read_0_at = 0 THEN
-          BEGIN
-            demesne_read_0 := current_setting('request.jwt.claims', true)::json ->> 'sub';
-            demesne_read_0_at := 1;
-          EXCEPTION WHEN OTHERS THEN
-            demesne_read_0_at := 2;
-          END;
-        END IF;
-        IF demesne_read_1_at = 0 THEN
-          BEGIN
-            demesne_read_1 := (current_setting('request.jwt.claims', true)::json -> 'facts')::jsonb;
-            demesne_read_1_at := 1;
-          EXCEPTION WHEN OTHERS THEN
-            demesne_read_1_at := 2;
-          END;
-        END IF;
-        IF demesne_read_2_at = 0 THEN
-          BEGIN
-            demesne_read_2 := ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('request.jwt.claims', true)::json ->> 'rules_held')::jsonb) e);
-            demesne_read_2_at := 1;
-          EXCEPTION WHEN OTHERS THEN
-            demesne_read_2_at := 2;
-          END;
-        END IF;
-        IF demesne_read_3_at = 0 THEN
-          BEGIN
-            demesne_read_3 := current_setting('request.jwt.claims', true)::json ->> 'estate_id';
-            demesne_read_3_at := 1;
-          EXCEPTION WHEN OTHERS THEN
-            demesne_read_3_at := 2;
-          END;
-        END IF;
-        demesne_ok := EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_route.demesne_ancestor AND ((estate_id = (CASE WHEN demesne_read_3_at = 1 THEN demesne_read_3 ELSE (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') END) AND (EXISTS (SELECT 1 FROM unnest(docs.rules_live) AS demesne_element(v) WHERE starts_with(demesne_element.v, 'read.') AND demesne_element.v = ANY((CASE WHEN demesne_read_2_at = 1 THEN demesne_read_2 ELSE ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('request.jwt.claims', true)::json ->> 'rules_held')::jsonb) e) END)) AND ((NOT EXISTS (SELECT 1 FROM auth.rule_slots_declared_by_rule(demesne_element.v) AS demesne_slot WHERE demesne_slot.role = 'require' AND ((demesne_slot.kind = 'share') AND (auth.doc_shared_keyed_inside((CASE WHEN demesne_read_0_at = 1 THEN demesne_read_0 ELSE (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') END), docs.id, demesne_element.v))) IS NOT TRUE)) AND (auth.doc_terms_hold_inside(docs.id, demesne_element.v, (CASE WHEN demesne_read_1_at = 1 THEN demesne_read_1 ELSE (SELECT (current_setting('request.jwt.claims', true)::json -> 'facts')::jsonb) END)))))))));
+        demesne_ok := EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_route.demesne_ancestor AND ((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (EXISTS (SELECT 1 FROM unnest(docs.rules_live) AS demesne_element(v) WHERE starts_with(demesne_element.v, 'read.') AND demesne_element.v = ANY(ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('request.jwt.claims', true)::json ->> 'rules_held')::jsonb) e)) AND ((NOT EXISTS (SELECT 1 FROM auth.rule_slots_declared_by_rule(demesne_element.v) AS demesne_slot WHERE demesne_slot.role = 'require' AND ((demesne_slot.kind = 'share') AND (auth.doc_shared_keyed_inside((SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'), docs.id, demesne_element.v))) IS NOT TRUE)) AND (auth.doc_terms_hold_inside(docs.id, demesne_element.v, (SELECT (current_setting('request.jwt.claims', true)::json -> 'facts')::jsonb)))))))));
         IF demesne_on THEN
           IF length(demesne_slot) - length(replace(demesne_slot, chr(4), '')) < 64 THEN
             demesne_slot := demesne_slot || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
@@ -484,39 +444,7 @@ BEGIN
             demesne_paths := set_config(demesne_paths_name, demesne_paths, true);
           END IF;
         ELSE
-          IF demesne_read_0_at = 0 THEN
-            BEGIN
-              demesne_read_0 := current_setting('request.jwt.claims', true)::json ->> 'sub';
-              demesne_read_0_at := 1;
-            EXCEPTION WHEN OTHERS THEN
-              demesne_read_0_at := 2;
-            END;
-          END IF;
-          IF demesne_read_1_at = 0 THEN
-            BEGIN
-              demesne_read_1 := (current_setting('request.jwt.claims', true)::json -> 'facts')::jsonb;
-              demesne_read_1_at := 1;
-            EXCEPTION WHEN OTHERS THEN
-              demesne_read_1_at := 2;
-            END;
-          END IF;
-          IF demesne_read_2_at = 0 THEN
-            BEGIN
-              demesne_read_2 := ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('request.jwt.claims', true)::json ->> 'rules_held')::jsonb) e);
-              demesne_read_2_at := 1;
-            EXCEPTION WHEN OTHERS THEN
-              demesne_read_2_at := 2;
-            END;
-          END IF;
-          IF demesne_read_3_at = 0 THEN
-            BEGIN
-              demesne_read_3 := current_setting('request.jwt.claims', true)::json ->> 'estate_id';
-              demesne_read_3_at := 1;
-            EXCEPTION WHEN OTHERS THEN
-              demesne_read_3_at := 2;
-            END;
-          END IF;
-          demesne_ok := (NOT EXISTS (SELECT 1 FROM auth.trail_hops_along_trail(demesne_route.demesne_path) AS demesne_slot WHERE (((demesne_slot.kind = 'claim') AND (demesne_slot.rule = ANY((CASE WHEN demesne_read_2_at = 1 THEN demesne_read_2 ELSE ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('request.jwt.claims', true)::json ->> 'rules_held')::jsonb) e) END)))) OR ((demesne_slot.kind = 'live') AND ((SELECT CASE WHEN demesne_hop.record IS NULL OR demesne_hop.element IS NULL OR demesne_hop.slot IS NULL THEN NULL ELSE EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_hop.record AND estate_id = (CASE WHEN demesne_read_3_at = 1 THEN demesne_read_3 ELSE (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') END) AND (EXISTS (SELECT 1 FROM unnest(docs.rules_live) AS demesne_element(v) WHERE demesne_element.v = demesne_hop.element AND starts_with(demesne_element.v, 'read.') AND demesne_element.v = ANY((CASE WHEN demesne_read_2_at = 1 THEN demesne_read_2 ELSE ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('request.jwt.claims', true)::json ->> 'rules_held')::jsonb) e) END)) AND ((NOT EXISTS (SELECT 1 FROM auth.rule_slots_declared_by_rule(demesne_element.v) AS demesne_slot WHERE demesne_slot.role = 'require' AND ((demesne_slot.kind = 'share') AND (auth.doc_shared_keyed_inside((CASE WHEN demesne_read_0_at = 1 THEN demesne_read_0 ELSE (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') END), docs.id, demesne_element.v)) OR (demesne_slot.kind = 'lend') AND ((demesne_slot.param = demesne_hop.slot OR auth.doc_composition_lent_0(docs.id, 'read', demesne_slot.param)))) IS NOT TRUE)) AND (auth.doc_terms_hold_inside(docs.id, demesne_element.v, (CASE WHEN demesne_read_1_at = 1 THEN demesne_read_1 ELSE (SELECT (current_setting('request.jwt.claims', true)::json -> 'facts')::jsonb) END))))))) END FROM (SELECT demesne_slot.doc_id AS record, demesne_slot.rule AS element, demesne_slot.field AS slot) AS demesne_hop)))) IS NOT TRUE));
+          demesne_ok := ((WITH demesne_read_0 AS MATERIALIZED (SELECT ARRAY(SELECT e FROM jsonb_array_elements_text((SELECT current_setting('request.jwt.claims', true)::json ->> 'rules_held')::jsonb) e) AS v) SELECT NOT EXISTS (SELECT 1 FROM auth.trail_hops_along_trail(demesne_route.demesne_path) AS demesne_slot WHERE (((demesne_slot.kind = 'claim') AND (demesne_slot.rule = ANY((SELECT v FROM demesne_read_0)::text[]))) OR ((demesne_slot.kind = 'live') AND ((SELECT CASE WHEN demesne_hop.record IS NULL OR demesne_hop.element IS NULL OR demesne_hop.slot IS NULL THEN NULL ELSE EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_hop.record AND estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (EXISTS (SELECT 1 FROM unnest(docs.rules_live) AS demesne_element(v) WHERE demesne_element.v = demesne_hop.element AND starts_with(demesne_element.v, 'read.') AND demesne_element.v = ANY((SELECT v FROM demesne_read_0)::text[]) AND ((NOT EXISTS (SELECT 1 FROM auth.rule_slots_declared_by_rule(demesne_element.v) AS demesne_slot WHERE demesne_slot.role = 'require' AND ((demesne_slot.kind = 'share') AND (auth.doc_shared_keyed_inside((SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'), docs.id, demesne_element.v)) OR (demesne_slot.kind = 'lend') AND ((demesne_slot.param = demesne_hop.slot OR auth.doc_composition_lent_0(docs.id, 'read', demesne_slot.param)))) IS NOT TRUE)) AND (auth.doc_terms_hold_inside(docs.id, demesne_element.v, (SELECT (current_setting('request.jwt.claims', true)::json -> 'facts')::jsonb))))))) END FROM (SELECT demesne_slot.doc_id AS record, demesne_slot.rule AS element, demesne_slot.field AS slot) AS demesne_hop)))) IS NOT TRUE)));
           IF demesne_paths_on THEN
             IF length(demesne_paths) - length(replace(demesne_paths, chr(4), '')) < 64 THEN
               demesne_paths := demesne_paths || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
