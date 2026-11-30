@@ -588,3 +588,28 @@ fn a_write_chain_follows_the_read_chains_at_its_ancestors_and_a_read_chain_follo
         assert_eq!(asks, [] as [&str; 0], "{read} judges each ancestor and hop with no composition followed");
     }
 }
+
+#[test]
+fn a_write_chain_s_hop_asks_what_its_some_is_and_ed_with_and_a_read_chain_s_hop_its_brackets_alone() {
+    let (_, defs) = compiled(&kinds("  nested 0")).unwrap_or_else(|e| panic!("{e}"));
+    let hop = |name: &str| {
+        let body = &named(&defs, name).body;
+        let hops: Vec<&str> = body.match_indices(HOP).map(|(at, _)| between(&body[at..], "", " AS demesne_hop)")).collect();
+        assert!(!hops.is_empty(), "{name} judges its hops");
+        hops.join("\n")
+    };
+    let write = hop("doc_composition_under_write");
+    holds(
+        &write,
+        &[
+            "WHERE demesne_element.v = demesne_hop.element AND starts_with(demesne_element.v, 'write.')",
+            "AS demesne_element(v) WHERE starts_with(demesne_element.v, 'read.')",
+            "(demesne_slot.kind = 'tree') AND (auth.doc_composition_under(docs.id, 'write', NULL))",
+            "(demesne_slot.kind = 'lend') AND (auth.doc_composition_lent(docs.id, 'write', demesne_slot.param, NULL))",
+        ],
+    );
+    lacks(&write, &["auth.doc_composition_under_write("]);
+    let hops = write.matches(HOP).count();
+    assert_eq!(write.matches("AS demesne_element(v) WHERE starts_with(demesne_element.v, 'read.')").count(), hops, "the read part is asked once a hop");
+    lacks(&hop("doc_composition_under"), &["starts_with(demesne_element.v, 'write.')", "auth.doc_composition_"]);
+}

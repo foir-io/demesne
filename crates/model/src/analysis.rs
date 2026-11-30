@@ -233,7 +233,13 @@ pub enum Bounded {
 /// Returns `n`, an expression of `o` that widens its rule, with its composition terms cut as `cut` says.
 #[must_use]
 pub fn cut_tree(o: &Object, n: &PermNode, cut: Cut<'_>) -> Bounded {
-    let comp = cut_relations(o, cut);
+    cut_tree_following(o, n, cut, &[])
+}
+
+/// Returns `n` cut as [`cut_tree`] cuts it, except the terms of the compositions named in `followed`, which stay to be followed.
+#[must_use]
+pub fn cut_tree_following(o: &Object, n: &PermNode, cut: Cut<'_>, followed: &[&str]) -> Bounded {
+    let comp: Vec<&str> = cut_relations(o, cut).into_iter().filter(|name| !followed.contains(name)).collect();
     match pruned_branches(n, Pruning { comp: &comp, cut }, cut.root()) {
         Pruned::Kept(body) => Bounded::Kept(body),
         Pruned::Never => Bounded::Never,

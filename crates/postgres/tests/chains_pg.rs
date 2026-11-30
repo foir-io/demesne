@@ -68,7 +68,7 @@ const RULES: [&str; 16] = [
     "delete.tree",
 ];
 
-const DOCS: [(&str, &str, &[&str]); 48] = [
+const DOCS: [(&str, &str, &[&str]); 51] = [
     ("k_edge", "e1", &["read.edge", "write.edge", "delete.edge"]),
     ("k_edge_ro", "e1", &["read.edge", "write.edge"]),
     ("k_grant", "e1", &["read.grant"]),
@@ -117,11 +117,14 @@ const DOCS: [(&str, &str, &[&str]); 48] = [
     ("f_a", "e1", &["read.edge"]),
     ("f_b", "e1", &["read.unless_lent"]),
     ("f_c", "e1", &["read.edge"]),
+    ("w_r", "e1", &["read.edge", "write.tree"]),
+    ("w_m", "e1", &["read.edge", "write.tree"]),
+    ("w_a", "e1", &["read.edge", "write.edge"]),
 ];
 
 const DEEPER_THAN_THE_NESTING: [&str; 2] = ["d_r", "x_doc"];
 
-const SHARES: [(&str, &str, &str); 40] = [
+const SHARES: [(&str, &str, &str); 47] = [
     ("ann", "k_edge", "read.edge"),
     ("ann", "k_edge", "write.edge"),
     ("ann", "k_edge", "delete.edge"),
@@ -162,6 +165,13 @@ const SHARES: [(&str, &str, &str); 40] = [
     ("ann", "f_c", "read.edge"),
     ("ann", "n_r", "write.edge"),
     ("ann", "n_a", "write.edge"),
+    ("ann", "w_r", "read.edge"),
+    ("ann", "w_a", "read.edge"),
+    ("ann", "w_a", "write.edge"),
+    ("bob", "w_r", "read.edge"),
+    ("bob", "w_m", "read.edge"),
+    ("bob", "w_a", "read.edge"),
+    ("bob", "w_a", "write.edge"),
 ];
 
 const BARS: [(&str, &str, &str); 2] = [("bob", "k_unless", "read.unless"), ("cat", "c4_x2", "read.lend_unless")];
@@ -204,10 +214,13 @@ const LENDS: [(&str, &str, &str, &[Hop]); 31] = [
 
 type TreeHops = &'static [(&'static str, &'static str, &'static str)];
 
-const TREE: [(&str, &str, TreeHops, TreeHops, TreeHops); 3] = [
+const TREE: [(&str, &str, TreeHops, TreeHops, TreeHops); 6] = [
     ("t_r", "t_m", &[], &[], &[]),
     ("t_m", "t_a", &[], &[], &[]),
     ("t_r", "t_a", &[("t_m", "read.tree", "live")], &[("t_m", "write.tree", "live")], &[("t_m", "delete.tree", "live")]),
+    ("w_r", "w_m", &[], &[], &[]),
+    ("w_m", "w_a", &[], &[], &[]),
+    ("w_r", "w_a", &[], &[("w_m", "write.tree", "live")], &[]),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -312,7 +325,8 @@ impl Oracle {
             };
             let each = hops.iter().map(|(hop, rule, kind)| match *kind {
                 "claim" => Tri::of(self.who.held.contains(rule)),
-                _ => self.element(op, hop, rule, Followed::Under),
+                _ if op == "select" => self.element(op, hop, rule, Followed::Under),
+                _ => self.element(op, hop, rule, Followed::Under).and(self.some(op, hop, "read.", Followed::Under)),
             });
             self.rule(op, to, Followed::OwnRule).and(all(each))
         }))
@@ -354,9 +368,12 @@ impl Oracle {
         self.bracket(op, at, rule, followed)
     }
 
+    fn some(&self, op: &str, at: &str, prefix: &str, followed: Followed) -> Tri {
+        any(doc(at).1.iter().filter(|r| r.starts_with(prefix)).map(|r| self.element(op, at, r, followed)))
+    }
+
     fn rule(&self, op: &str, at: &str, followed: Followed) -> Tri {
-        let (_, live) = doc(at);
-        let some = |prefix: &str| any(live.iter().filter(|r| r.starts_with(prefix)).map(|r| self.element(op, at, r, followed)));
+        let some = |prefix: &str| self.some(op, at, prefix, followed);
         if op == "select" { some("read.") } else { some(prefix(op)).and(some("read.")) }
     }
 
@@ -505,7 +522,7 @@ fn the_policy_answers_as_the_rule_says_for_every_caller_row_and_operation() {
         assert!(outcomes[0] > 0 && outcomes[1] > 0, "{op} is both admitted and refused: {outcomes:?}");
         eprintln!("chains grid, {op}: {} callers, {} admitted, {} refused", CALLERS.len(), outcomes[1], outcomes[0]);
     }
-    assert_eq!(cells, 3 * 9 * 46);
+    assert_eq!(cells, 3 * 9 * 49);
     eprintln!("chains grid: {cells} cells agree with the rule, policy and evaluator both");
     let answers =
         |db: &mut Client| -> Vec<BTreeSet<String>> { ["select", "update", "delete"].iter().flat_map(|op| CALLERS.map(|who| reached(db, who, op))).collect() };
@@ -548,6 +565,8 @@ fn the_policy_answers_as_the_rule_says_for_every_caller_row_and_operation() {
     assert!(reached(&mut db, CALLERS[1], "select").contains("u_doc"), "a comparison decided false is no reach, so the exception does not bar");
     assert!(reached(&mut db, ann, "update").contains("t_r") && !reached(&mut db, ann, "delete").contains("t_r"), "each operation follows its own path");
     assert!(reached(&mut db, ann, "update").contains("n_r"), "a borrow's hops are judged for reading whatever the operation");
+    assert!(!reached(&mut db, ann, "update").contains("w_r"), "a middle hop the caller does not read as a change reads it is no hop for a change");
+    assert!(reached(&mut db, CALLERS[5], "update").contains("w_r"), "and one the caller does read is");
 
     at.remove(&mut db);
 }

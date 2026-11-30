@@ -17,7 +17,7 @@ fn some(prefix: &str, tree: &str) -> String {
 fn spec(rows: &str, auth: &str) -> String {
     let view = some("read.", "under");
     format!(
-        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation barred: member via edge doc_bars(member_id, doc_id) key rule\n  relation lent: member via composition doc_routes(below_id, above_id) where chain = \"lend\" slot field from param path route along {}\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {}\n  relation under_write: member via composition doc_routes(below_id, above_id) where chain = \"under_write\" path route along {}\n  relation under_drop: member via composition doc_routes(below_id, above_id) where chain = \"under_drop\" path route along {}\n  permission view = {view} @rls maps select\n  permission edit = {} and {view} @rls maps update blind\n  permission remove = {} and {view} @rls maps delete blind\n}}\n",
+        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation barred: member via edge doc_bars(member_id, doc_id) key rule\n  relation lent: member via composition doc_routes(below_id, above_id) where chain = \"lend\" slot field from param path route along {}\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {}\n  relation under_write: member via composition doc_routes(below_id, above_id) where chain = \"under_write\" path route along {}\n  relation under_drop: member via composition doc_routes(below_id, above_id) where chain = \"under_drop\" path route along {}\n  permission view = {view} @rls maps select\n  permission edit = (@claim(\"writes_all\", \"true\") + {}) and {view} @rls maps update blind\n  permission remove = {} and {view} @rls maps delete blind\n}}\n",
         hops("@holds_at(doc_id, rule slot field for select)", Some("@holds_at(doc_id, rule given under for select)")),
         hops("@holds_at(doc_id, rule for select)", Some("@holds_at(doc_id, rule slot field given lent for select)")),
         hops("@holds_at(doc_id, rule for update)", None),
@@ -44,7 +44,7 @@ const SLOTS: [(&str, &str, &str, &str); 11] = [
 const RULES: [&str; 9] =
     ["read.edge", "write.edge", "delete.edge", "read.lend", "read.tree", "write.tree", "delete.tree", "read.lend_unless", "write.unless_tree"];
 
-const DOCS: [(&str, &[&str]); 10] = [
+const DOCS: [(&str, &[&str]); 16] = [
     ("team", &["read.edge", "write.edge", "delete.edge"]),
     ("project", &["read.lend", "write.edge", "delete.edge"]),
     ("task", &["read.tree", "write.tree", "delete.tree"]),
@@ -55,9 +55,15 @@ const DOCS: [(&str, &[&str]); 10] = [
     ("piece", &["read.edge", "write.tree"]),
     ("other", &["read.edge", "write.edge"]),
     ("held_back", &["read.edge", "write.unless_tree"]),
+    ("shelf", &["read.edge", "write.edge"]),
+    ("box", &["read.edge", "write.tree"]),
+    ("item", &["read.edge", "write.tree"]),
+    ("top", &["read.edge", "write.edge"]),
+    ("mid", &["read.tree", "write.tree"]),
+    ("low", &["read.tree", "write.tree"]),
 ];
 
-const SHARES: [(&str, &str, &str); 19] = [
+const SHARES: [(&str, &str, &str); 29] = [
     ("ann", "team", "read.edge"),
     ("ann", "team", "write.edge"),
     ("ann", "team", "delete.edge"),
@@ -77,11 +83,21 @@ const SHARES: [(&str, &str, &str); 19] = [
     ("ann", "held_back", "read.edge"),
     ("ann", "held_back", "write.unless_tree"),
     ("cat", "held_back", "write.unless_tree"),
+    ("ann", "shelf", "read.edge"),
+    ("ann", "shelf", "write.edge"),
+    ("ann", "item", "read.edge"),
+    ("cat", "shelf", "read.edge"),
+    ("cat", "shelf", "write.edge"),
+    ("cat", "box", "read.edge"),
+    ("cat", "item", "read.edge"),
+    ("bob", "box", "read.edge"),
+    ("ann", "top", "read.edge"),
+    ("ann", "top", "write.edge"),
 ];
 
 type Hop = (&'static str, &'static str, &'static str, &'static str);
 
-const ROUTES: [(&str, &str, &str, &str, &[Hop]); 12] = [
+const ROUTES: [(&str, &str, &str, &str, &[Hop]); 21] = [
     ("project", "team", "lend", "f1", &[]),
     ("task", "project", "under", "", &[]),
     ("task", "team", "under", "", &[("project", "read.lend", "across", "f1")]),
@@ -94,6 +110,15 @@ const ROUTES: [(&str, &str, &str, &str, &[Hop]); 12] = [
     ("lender", "other", "lend", "f2", &[]),
     ("piece", "lender", "under_write", "", &[]),
     ("held_back", "project", "under_write", "", &[]),
+    ("item", "box", "under_write", "", &[]),
+    ("box", "shelf", "under_write", "", &[]),
+    ("item", "shelf", "under_write", "", &[("box", "write.tree", "live", "")]),
+    ("mid", "top", "under", "", &[]),
+    ("low", "mid", "under", "", &[]),
+    ("low", "top", "under", "", &[("mid", "read.tree", "live", "")]),
+    ("mid", "top", "under_write", "", &[]),
+    ("low", "mid", "under_write", "", &[]),
+    ("low", "top", "under_write", "", &[("mid", "write.tree", "live", "")]),
 ];
 
 struct Installed {
@@ -184,14 +209,14 @@ fn a_chain_reads_and_changes_across_the_other_kind_of_chain_as_the_rule_says() {
     let mut db = connect();
     let at = install(&mut db, "grid");
     let want: [(&str, &str, &[&str]); 12] = [
-        ("ann", "select", &["borrower", "held_back", "lender", "part", "piece", "project", "task", "team", "whole"]),
-        ("ann", "update", &["lender", "piece", "project", "task", "team"]),
+        ("ann", "select", &["borrower", "held_back", "item", "lender", "low", "mid", "part", "piece", "project", "shelf", "task", "team", "top", "whole"]),
+        ("ann", "update", &["lender", "low", "mid", "piece", "project", "shelf", "task", "team", "top"]),
         ("ann", "delete", &["project", "task", "team"]),
-        ("bob", "select", &[]),
+        ("bob", "select", &["box"]),
         ("bob", "update", &[]),
         ("bob", "delete", &[]),
-        ("cat", "select", &["lender", "project", "task", "team"]),
-        ("cat", "update", &[]),
+        ("cat", "select", &["box", "item", "lender", "project", "shelf", "task", "team"]),
+        ("cat", "update", &["box", "item", "shelf"]),
         ("cat", "delete", &[]),
         ("dan", "select", &["other", "piece", "project", "task", "team"]),
         ("dan", "update", &["other", "team"]),
@@ -206,6 +231,8 @@ fn a_chain_reads_and_changes_across_the_other_kind_of_chain_as_the_rule_says() {
         ("ann", "update", "task", "the ancestor a write tree reaches is read through its borrow, as a change reads it"),
         ("ann", "delete", "task", "and so for a delete tree"),
         ("ann", "update", "piece", "an exception through a borrow at the ancestor is followed, and does not reach the caller"),
+        ("cat", "update", "item", "a middle hop of a write tree is read by the caller as a change reads it"),
+        ("ann", "update", "low", "a middle hop read only through its own tree is read through it, as a change reads it"),
     ] {
         assert!(reached(&mut db, who, op).contains(id), "{who} may {op} {id}: {why}");
     }
@@ -214,6 +241,7 @@ fn a_chain_reads_and_changes_across_the_other_kind_of_chain_as_the_rule_says() {
         ("dan", "update", "piece", "the exception through a borrow at the ancestor reaches the caller"),
         ("dan", "update", "task", "the caller may not change the ancestor"),
         ("ann", "update", "held_back", "an exception through a write tree bars a caller who changes the ancestor through its borrow"),
+        ("ann", "update", "item", "a middle hop of a write tree is changed only by one who reads it as a change reads it"),
     ] {
         assert!(!reached(&mut db, who, op).contains(id), "{who} may not {op} {id}: {why}");
     }
