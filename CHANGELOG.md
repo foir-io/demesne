@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v9.2.0
 
 A hop names the composition it takes as followed. `@holds_at(<record column>,
 <element column> [slot <column>] given <relation> [for <operation>])` judges the
