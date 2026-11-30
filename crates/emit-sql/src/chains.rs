@@ -3,6 +3,7 @@ use crate::genfn::Param;
 use crate::genfn::{Bound, DefinerArm, Execute, GenFn, Language, Security};
 use crate::hoist::Hoist;
 use crate::rls::{Virtual, along_fn, leaf};
+use crate::tail::{Tail, rest_fn};
 use crate::{Binds, Sql};
 use demesne_gocompat::quote;
 use demesne_model::SpecExt;
@@ -507,7 +508,7 @@ impl<'a> Sql<'a> {
         }
         let asking = if level < below { *self } else { self.asking_within_its_statement() };
         let hoist = Hoist::default();
-        let (arms, memo_arms) = asking.composition_arms((obj, r, vc), virt, (level, upper), &hoist)?;
+        let (arms, memo_arms, rests) = asking.composition_arms((obj, r, vc), virt, (level, upper), &hoist, (level == below).then_some(&*defs))?;
         if arms.is_empty() {
             return Err(format!("object {} composition relation {}: object has no cascadable @rls verb predicate", quote(&obj.name), quote(&r.name)));
         }
@@ -521,6 +522,9 @@ impl<'a> Sql<'a> {
         let setting = memo_setting(schema, &name);
         let body = memo_body(setting.as_deref(), &required, &memo_arms);
         let passed: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        for rest in &rests {
+            defs.claim(&rest.name);
+        }
         let earlier = GenFn {
             name: name.clone(),
             body: format!("#variable_conflict use_column\nBEGIN\n  RETURN {schema}.{name}({}, NULL);\nEND", passed.join(", ")),
@@ -530,7 +534,7 @@ impl<'a> Sql<'a> {
             strict: true,
             ..Default::default()
         };
-        Ok(vec![
+        Ok([
             GenFn {
                 name,
                 params: params.into_iter().chain([Param::typed("p_statement", "text")]).collect(),
@@ -540,7 +544,10 @@ impl<'a> Sql<'a> {
                 ..Default::default()
             },
             earlier,
-        ])
+        ]
+        .into_iter()
+        .chain(rests)
+        .collect())
     }
 
     fn composition_arms(
@@ -549,7 +556,8 @@ impl<'a> Sql<'a> {
         virt: &Virtual,
         (level, upper): (usize, bool),
         hoist: &Hoist,
-    ) -> R<(Vec<DefinerArm>, Vec<MemoArm>)> {
+        defs: Option<&Definers>,
+    ) -> R<(Vec<DefinerArm>, Vec<MemoArm>, Vec<GenFn>)> {
         let follows = vc.path.is_some() && level > 0;
         let judge = self.judged(level.checked_sub(1), upper);
         let base = ancestor_rule(obj, r, upper, follows);
@@ -561,7 +569,7 @@ impl<'a> Sql<'a> {
             write!(kind_filter, " AND e.{col}::text = p_slot").expect("fmt::Write for String never fails");
         }
         let possibly = if upper { " IS NOT FALSE" } else { "" };
-        let (mut arms, mut memo_arms) = (Vec::new(), Vec::new());
+        let (mut arms, mut memo_arms, mut rests) = (Vec::new(), Vec::new(), Vec::<GenFn>::new());
         for (access, op) in ARMS {
             let never = mapped(obj, op).is_some_and(|pm| !pm.tree.is_nil()) && mapped(&base, op).is_some_and(|pm| pm.tree.is_nil());
             let pred = if never { "false".to_string() } else { judge.op_predicate(&base, op, virt)? };
@@ -597,8 +605,9 @@ impl<'a> Sql<'a> {
                 admits: if never {
                     admits_of(&pred, &format!("{ROUTE}.demesne_ancestor"))
                 } else {
-                    let judge = judge.hoisting(hoist);
-                    hoist.once_a_statement(|| Ok::<_, String>(admits_of(&judge.op_predicate(&base, op, virt)?, &format!("{ROUTE}.demesne_ancestor"))))?
+                    let ancestor = format!("{ROUTE}.demesne_ancestor");
+                    let tails = defs.map(|defs| (defs, &mut rests));
+                    self.ancestor_admits(judge, (obj, &base, op, virt), (hoist, tails), |pred| admits_of(pred, &ancestor))?
                 },
                 path: match &vc.path {
                     Some(_) => {
@@ -609,7 +618,29 @@ impl<'a> Sql<'a> {
                 },
             });
         }
-        Ok((arms, memo_arms))
+        Ok((arms, memo_arms, rests))
+    }
+
+    fn ancestor_admits(
+        &self,
+        judge: Sql<'_>,
+        (obj, base, op, virt): (&Object, &Object, &str, &Virtual),
+        (hoist, tails): (&Hoist, Option<(&Definers, &mut Vec<GenFn>)>),
+        admits_of: impl Fn(&str) -> String,
+    ) -> R<String> {
+        let judge = judge.hoisting(hoist);
+        let (Some((defs, made)), Some(pm)) = (tails, mapped(base, op)) else {
+            return hoist.once_a_statement(|| Ok(admits_of(&judge.op_predicate(base, op, virt)?)));
+        };
+        let named = format!("{}_{}{}_rest", obj.name, pm.verb, if judge.bounds_above() { "_upper" } else { "" });
+        let taken = |name: &str| defs.is_named(name) || made.iter().any(|f| f.name == name);
+        let tail = Tail::new(self, &obj.table, &named, defs.fns.iter().chain(made.iter()), taken);
+        let admits = hoist.once_a_statement(|| Ok::<_, String>(admits_of(&judge.splitting(&tail).op_predicate(base, op, virt)?)))?;
+        let fresh = tail.made().filter(|(name, _)| !taken(name));
+        if let Some((name, body)) = fresh {
+            made.push(rest_fn(name, body, format!("{}.{}", self.s.table_schema(), obj.table)));
+        }
+        Ok(admits)
     }
 
     fn path_node(&self, on: (&'a Object, &'a Relation), n: &PermNode, key: &str, at: (usize, &str), virt: &Virtual) -> R<String> {

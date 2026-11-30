@@ -1,6 +1,6 @@
 const WITH: &str = "(WITH demesne_read_";
 
-fn closing(text: &str) -> usize {
+pub(crate) fn closing(text: &str) -> usize {
     let (mut depth, mut quoted) = (0usize, false);
     for (at, c) in text.char_indices() {
         match c {

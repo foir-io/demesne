@@ -1,3 +1,6 @@
+mod hoisted;
+mod split;
+
 use demesne_emit_sql::{GenFn, Sql};
 use demesne_model::{ConditionalExt, SpecExt};
 
@@ -114,7 +117,7 @@ fn the_cascade_judges_an_ancestor_without_the_branches_that_need_a_composition()
     let (_, defs) = emitted(&view(
         "owner + some r in rules_live (every s in rule_slots(rule_id) ((@slot(kind, \"edge\") and edge_slot) + (@slot(kind, \"borrow\") and borrow)))",
     ));
-    let arm = &defs.iter().find(|d| d.name == "doc_composition_borrow").expect("the cascade").body;
+    let arm = &split::whole(&defs, "doc_composition_borrow");
     assert!(arm.contains("doc_edge_slot_keyed(") && arm.contains(ROWS), "the ancestor still admits by its declared edges:\n{arm}");
     assert!(!arm.contains("doc_composition_borrow(") && !arm.contains("demesne_slot.kind = 'borrow'"), "{arm}");
     let except = "owner + some r in rules_live (named and none s in rule_slots(rule_id) where role = \"except\" ((@slot(kind, \"borrow\") and borrow) + (@slot(kind, \"edge\") and edge_slot)))";
@@ -122,13 +125,13 @@ fn the_cascade_judges_an_ancestor_without_the_branches_that_need_a_composition()
     assert!(under_none.iter().all(|d| d.name != "doc_composition_borrow"), "under `none` only the upper bound is called");
     let widened = format!("{except} + some r in rules_live (every s in rule_slots(rule_id) (@slot(kind, \"borrow\") and borrow))");
     let (_, barred) = emitted(&view(&widened));
-    let arm = &barred.iter().find(|d| d.name == "doc_composition_borrow").expect("the cascade a widening borrow calls").body;
+    let arm = &split::whole(&barred, "doc_composition_borrow");
     assert!(
         arm.contains(&format!("NOT EXISTS (SELECT 1 FROM {ROWS} WHERE demesne_slot.role = 'except' AND ((demesne_slot.kind = 'borrow') OR (demesne_slot.kind = 'edge') AND (auth.doc_edge_slot_keyed(")),
         "at the ancestor a declared exception that needs a composition bars by being declared, since one hop cannot tell whether it matches:\n{arm}"
     );
     let (_, every) = emitted(&view("owner + some r in rules_live (named and every s in rule_slots(rule_id) (@slot(kind, \"borrow\") and borrow))"));
-    let arm = &every.iter().find(|d| d.name == "doc_composition_borrow").expect("the cascade").body;
+    let arm = &split::whole(&every, "doc_composition_borrow");
     assert!(!arm.contains("unnest("), "an `every` that can be met only through a composition is never met at the ancestor, so its `some` goes:\n{arm}");
 }
 

@@ -38,6 +38,10 @@ impl Definers {
         self.named.insert(name.to_owned())
     }
 
+    pub(crate) fn is_named(&self, name: &str) -> bool {
+        self.named.contains(name)
+    }
+
     fn add_once(&mut self, f: GenFn) {
         if self.claim(&f.name) {
             self.fns.push(f);

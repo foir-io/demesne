@@ -444,6 +444,10 @@ impl Sql<'_> {
     }
 
     pub(crate) fn rls_predicate(&self, obj: &Object, pm: &Perm, cust: Option<&Subject>, virt: &Virtual) -> R<String> {
+        self.whole().rls_predicate_split(obj, pm, cust, virt, self.tail)
+    }
+
+    fn rls_predicate_split(&self, obj: &Object, pm: &Perm, cust: Option<&Subject>, virt: &Virtual, tail: Option<&crate::tail::Tail>) -> R<String> {
         let cust_claim = cust.map_or("", demesne_syntax::Subject::identifies);
         let rels = rels_of(obj);
         let obj_leaf = leaf(obj);
@@ -451,7 +455,10 @@ impl Sql<'_> {
         let has_staff = self.s.object_references_staff(obj);
         let mut branches = self.rls_subject_branches(obj, virt, obj_leaf, obj_is_global, has_staff, pm.maps());
         let (named, scoped_grant) = self.rls_expr_top_branches(obj, pm, &mut branches)?;
-        let block_terms = self.node_frags(obj, pm, &pm.tree, &rels, cust_claim)?;
+        let block_terms = match tail {
+            Some(tail) => tail.split(*self, |judge: Sql<'_>| judge.node_frags(obj, pm, &pm.tree, &rels, cust_claim))?,
+            None => self.node_frags(obj, pm, &pm.tree, &rels, cust_claim)?,
+        };
         let containment = self.rls_containment_block(obj, obj_leaf, &branches.inject, pm.maps())?;
         let containment_bearing = scoped_grant || !block_terms.is_empty();
         let block = branches.bound_by_terms(&named, &containment, &block_terms, containment_bearing);
@@ -1015,6 +1022,7 @@ impl Sql<'_> {
             borrow: Borrow::ByDefiner,
             asks: if self.asks == Asks::WithinStatement { Asks::WithinStatement } else { Asks::PerCall },
             hoist: self.hoist,
+            tail: None,
         }
     }
 
@@ -1735,7 +1743,7 @@ impl Sql<'_> {
 
     pub(crate) fn perm_predicate(&self, obj: &Object, pm: &Perm, cust: Option<&Subject>, virt: &Virtual) -> R<String> {
         let pred = self.rls_predicate(obj, pm, cust, virt)?;
-        let req = self.perm_require_sql(obj, pm, cust)?;
+        let req = self.whole().perm_require_sql(obj, pm, cust)?;
         if req.is_empty() {
             return Ok(pred);
         }
