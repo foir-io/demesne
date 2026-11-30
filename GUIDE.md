@@ -790,6 +790,14 @@ that mode is open to everyone the term is scoped to, the mode column is what
 surface lets a row be set to. `@row` is none of those. It reads any column,
 changes nothing about how the object is tracked or shared, and only narrows.
 
+The column `track visibility` records is that of the first `mode` term at the
+top of a permission, or, where no permission has one there, of the first one
+inside a `some` term's brackets: `some r in tags prefix "read.s." ((mode
+visibility = "public") + owner)` names `visibility` as `mode visibility =
+"public"` at the top would. A `mode` term inside `every` or `none` brackets
+names none: those brackets are about the declared rows, whose fields can share
+a column's name.
+
 In the accessor listing a row term beside a relation narrows it exactly, as a
 `mode` conjunct does: the relation's principals are listed only on rows where
 the term holds. Beside a claim or another term that makes the listing
@@ -1315,6 +1323,16 @@ One element is bound at a time: a `some` does not nest. A keyed relation is
 refused outside a `some`. How an object's reader listing names the callers a
 `some` admits is under the conditional enumerator, above.
 
+In the scan of the elements, the element is the column `v`, and demesne writes
+the row's own columns by their bare names. A column of the row named `v`, read
+inside brackets the scan judges by a `mode`, an `@row`, an `@clock` or a
+relation's column, would compare the element instead of the row's value, so it
+is refused, naming the term. Brackets that read no element are judged after
+the scan and read the row's `v` as written. A composition's `path`, though,
+judges a `some` with its element bound inside the scan, so there such brackets
+are refused too. Rename the column, or test it beside the `some` rather than in
+its brackets.
+
 When nothing in the brackets reads the bound element (no `@element`, no keyed
 or slot-bound relation, no `every` or `none`), the `some` tests its bounds
 first and its brackets after:
@@ -1325,6 +1343,42 @@ row with no element to bind would pay for them. The `CASE` keeps the order
 whatever Postgres's cost estimates would make of a conjunction. Inside a
 `not` the brackets are `IS NOT FALSE`, as wherever a negation meets what
 cannot be decided.
+
+Each `some` is a scan of its column of its own, and arms that each write `some
+r in <column>` scan it once each, in the order they compile: a row only the
+last of them admits pays for every scan before it. One `some` whose brackets
+join the arms by `+` scans the column once:
+
+```demesne
+permission view = some r in rules_live prefix "read." (
+      (@element prefix "read.s." and (owner + mode access = "open"))
+    + (not (@element prefix "read.s.") and every s in setting rule_slots where role = "require" nonempty ( … ))
+) @rls maps select
+```
+
+compiles to one `EXISTS (SELECT 1 FROM unnest(rules_live) … WHERE <first arm>
+OR <second arm>)`. demesne does not join separate `some` terms this way itself,
+because the joined scan answers as they do but does not fail where they do, and
+a spec that writes it owns the difference:
+
+- Separate terms try the first arm on every element before the second arm on
+  any. One scan tries every arm on the first element, then every arm on the
+  next. An element an arm cannot judge, because the claim or setting it reads
+  is malformed or a call it makes raises, now raises before a later element
+  that an earlier arm admits, where the separate terms would have answered;
+  and an element an earlier arm admits can answer before a later element on
+  which that arm would have raised.
+- A test of the row moved inside the brackets, such as `mode access = "open"`
+  above, is asked inside the scan, so where it is null the `some` answers false
+  where `mode access = "open" and some …` answered null. A rule reads both as a
+  refusal, but they differ inside a `not`, under an upper bound and in an
+  excepted row's brackets, where a null counts.
+- Bounds belong to the whole `some`. An arm's own prefix becomes an `@element
+  prefix` test. `clear of` has no element test: `not @element held <claim>`
+  is true of every element when the claim is absent, and raises when it holds
+  anything but an array, where `clear of` binds none.
+- Brackets that read no element, which a `some` of their own asks once after
+  its bounds, are asked once for each element that reaches them.
 
 ### `every` and `none`: what a table declares for the element
 
@@ -1362,6 +1416,12 @@ holds, so `none … nonempty` is refused.
 
 A scope reads something of its rows: a `where`, a `@slot` or a slot-bound
 relation. One whose brackets read nothing of them is refused.
+
+The fields a scope reads of its rows are named, inside its brackets, as the
+row's own columns are. A column of the row with the name of one of those
+fields, read in the brackets by a `mode`, an `@row` or a relation, would read
+the declared row's field, so it is refused, naming the scope: rename the column
+or the field.
 
 The scopes joined by one `and` are tested in the order written:
 `CASE WHEN <first> THEN <second> ELSE false END`, so the second is never asked

@@ -2,7 +2,7 @@ use crate::definers::Definers;
 use crate::genfn::Param;
 use crate::genfn::{Bound, DefinerArm, Execute, GenFn, Language, Security};
 use crate::hoist::Hoist;
-use crate::rls::{Virtual, along_fn, leaf};
+use crate::rls::{ELEMENT_COLUMN, Virtual, along_fn, leaf};
 use crate::tail::{Tail, rest_fn};
 use crate::{Binds, Sql};
 use demesne_gocompat::quote;
@@ -711,9 +711,13 @@ impl<'a> Sql<'a> {
         match body {
             Bounded::Never => return Ok(None),
             Bounded::Always => {}
-            Bounded::Kept(body) => bound.push(self.some_body(&self.node_frags(obj, pm, &body, rels, cust_claim)?)),
+            Bounded::Kept(body) => {
+                let rendered = self.node_frags(obj, pm, &body, rels, cust_claim)?;
+                self.refuse_the_element_column(&rendered, (obj, pm, &body, rels, cust_claim), &format!("some {} in {}", scope.var, scope.col))?;
+                bound.push(self.some_body(&rendered));
+            }
         }
-        Ok(Some(format!("EXISTS (SELECT 1 FROM unnest({}.{}) AS demesne_element(v) WHERE {})", obj.table, scope.col, bound.join(" AND "))))
+        Ok(Some(format!("EXISTS (SELECT 1 FROM unnest({}.{}) AS demesne_element({ELEMENT_COLUMN}) WHERE {})", obj.table, scope.col, bound.join(" AND "))))
     }
 
     pub(crate) fn def_emit_evaluators(&self, defs: &mut Definers, virt: &Virtual) -> R<()> {

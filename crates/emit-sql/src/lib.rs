@@ -3,6 +3,7 @@
 
 mod app_surface;
 mod asynch;
+mod bare;
 mod chains;
 mod changelog;
 mod closure;
