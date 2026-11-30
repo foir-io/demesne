@@ -1303,8 +1303,9 @@ Inside the brackets:
   asks `rules_held` of the elements that start `read.h.` or `read.k.` alone.
   A test of the element, of the declared row or of the row narrows the term it
   is joined to by `and`, and so does a `not`, `and` or `+` made only of such
-  tests. Written alone, or joined by `+`, it would admit by itself, and it is
-  refused.
+  tests and `via conditions` relations, so stored conditions too can be asked
+  of some elements alone: `(not (@element prefix "read.t.") + terms) and …`.
+  Written alone, or joined by `+`, it would admit by itself, and it is refused.
 - A **keyed edge**, `via edge <table>(<principal>, <object>) key <column>`,
   matches rows of the table whose key column equals the bound element. `on
   <row column>` matches the object against that column and not the row's key,
@@ -1699,8 +1700,10 @@ chain's ancestor judgment now keeps inline its first branches that read nothing
 but the caller's claims and the row, such as ownership and `@claim` terms, in
 the order they compile, and ends in a call to `<object>_<verb>_rest`
 (`_upper_rest` for the upper bound, `_rest_2` onwards for another set of
-branches the same rule cuts to), which judges the rest on the row it is passed:
-`… OR auth.doc_view_rest(docs.*, p_statement)`. SQL's own `OR` evaluates the
+branches the same rule cuts to), which reads that row again by its table and place and judges the rest there:
+`… OR auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)`. It is passed
+the row's place rather than the row, since Postgres builds a whole-row value by
+detoasting every column, and a wide row made every call pay for that. SQL's own `OR` evaluates the
 call only where the branches before it do not admit, and keeps its unknown
 answer, so the judgment answers and raises as it did whole. The function is
 STABLE, runs as its caller, is not STRICT, and EXECUTE on it is revoked: only

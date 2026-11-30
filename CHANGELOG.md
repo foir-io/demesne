@@ -9,8 +9,12 @@ sub-selects after it paid to start all of them on every call that ownership
 answered. The judgment now keeps inline its first branches that read nothing but
 the caller's claims and the row, in the order they compile, and ends in a call to
 a new function, `<object>_<verb>_rest` (`_upper_rest` for an upper bound,
-`_rest_2` onwards for another cut of the same rule), which judges the remaining
-branches on the row it is passed. SQL's own `OR` evaluates the call only where
+`_rest_2` onwards for another cut of the same rule), which is passed the row's
+`tableoid` and `ctid`, reads that row again under the caller's snapshot and
+judges the remaining branches there. It is passed the row's place rather than
+the row because Postgres builds a whole-row value by detoasting every column,
+which a wide row made each call pay for; `tableoid` keeps apart partitions and
+inheritance children that hold rows at the same place. SQL's own `OR` evaluates the call only where
 the inline branches do not admit and keeps its unknown answer, so every answer
 and every error is the judgment's. The function is STABLE, runs as its caller,
 is not STRICT, and EXECUTE on it is revoked from PUBLIC and the policy role:
@@ -30,9 +34,10 @@ pair once; it is the pair wherever the pair is read.
 
 `@element held <claim>` holds where the element a `some` has bound is one of the
 claim's JSON array, and a `not`, `and` or `+` made only of tests of the element,
-the declared row or the row narrows the term it is joined to by `and`, so one
-arm can ask the held list of some elements and not of others. Written alone it
-would admit by itself and is refused.
+the declared row or the row and of `via conditions` relations narrows the term
+it is joined to by `and`, so one arm can ask the held list, or stored
+conditions, of some elements and not of others. Written alone it would admit by
+itself and is refused.
 
 Measured on a development machine over 3000 rows a cell, 9.2.1 against this
 release, median of seven interleaved runs, µs a row, with the claims at 340
