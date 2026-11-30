@@ -17,7 +17,7 @@ use demesne_syntax::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const KNOWN_LAYERS: [&str; 4] = ["rls", "pdp", "kernel", "check"];
-const KNOWN_BUILTINS: [&str; 21] = [
+const KNOWN_BUILTINS: [&str; 22] = [
     "nearest",
     "clock",
     "app_scope",
@@ -35,6 +35,7 @@ const KNOWN_BUILTINS: [&str; 21] = [
     "row",
     "some",
     "element",
+    "element_held",
     "declared",
     "slot",
     "slot_held",
@@ -951,7 +952,7 @@ fn check_declared_scope(some: &str, t: &Term, rels: &Rels) -> Vec<String> {
 fn check_some_scopes(tree: &PermNode, rels: &Rels) -> Vec<String> {
     let mut errs = Vec::new();
     for t in tree.leaves() {
-        if t.builtin() == "element" {
+        if matches!(t.builtin(), "element" | "element_held") {
             errs.push(format!("uses {} outside a `some` — it tests the element a `some` has bound", t.display()));
         } else if t.builtin() == "holds_at" {
             errs.push(format!("uses {} outside a composition's `path` — it judges an element at a row the path declares", t.display()));
@@ -1014,7 +1015,23 @@ fn require_positive(n: &PermNode) -> bool {
 }
 
 fn narrows_only(n: &PermNode) -> bool {
-    is_row_leaf(n) || matches!(n, PermNode::Leaf(t) if t.builtin() == "slot_held")
+    is_row_leaf(n) || matches!(n, PermNode::Leaf(t) if matches!(t.builtin(), "slot_held" | "element_held"))
+}
+
+fn narrowing_tree(n: &PermNode) -> bool {
+    match n {
+        PermNode::Leaf(_) => narrows_only(n),
+        PermNode::Not(k) => narrowing_tree(k),
+        PermNode::And(kids) | PermNode::Or(kids) => !kids.is_empty() && kids.iter().all(narrowing_tree),
+    }
+}
+
+fn first_leaf(n: &PermNode) -> Option<&Term> {
+    match n {
+        PermNode::Leaf(t) => Some(t),
+        PermNode::Not(k) => first_leaf(k),
+        PermNode::And(kids) | PermNode::Or(kids) => kids.iter().find_map(first_leaf),
+    }
 }
 
 fn row_term_admitting(n: &PermNode) -> Option<&Term> {
@@ -1035,13 +1052,8 @@ fn row_term_admitting_conjunction(kids: &[PermNode]) -> Option<&Term> {
     let mut row_term: Option<&Term> = None;
     let mut grants = false;
     for k in kids {
-        let row_leaf = match k {
-            PermNode::Not(inner) if narrows_only(inner) => Some(inner.as_ref()),
-            _ if narrows_only(k) => Some(k),
-            _ => None,
-        };
-        if let Some(leaf) = row_leaf {
-            row_term = leaf.term();
+        if narrowing_tree(k) {
+            row_term = first_leaf(k);
             continue;
         }
         if let Some(t) = row_term_admitting(k) {
@@ -1292,7 +1304,7 @@ fn check_perm_terms(s: &Spec, o: &Object, pm: &Perm, rels: &Rels) -> Vec<Finding
     let at = |what: &str| Finding::at(pm.pos.line, format!("permission {}.{} {what}", o.name, pm.verb));
     errs.extend(check_some_scopes(&pm.tree, rels).iter().map(|e| at(e)));
     for t in pm.tree.leaves_deep() {
-        if matches!(t.builtin(), "some" | "element" | "declared" | "slot" | "slot_held" | "holds_at") {
+        if matches!(t.builtin(), "some" | "element" | "element_held" | "declared" | "slot" | "slot_held" | "holds_at") {
             continue;
         }
         if !t.grant_ref().is_empty() {
@@ -1536,7 +1548,7 @@ fn check_require_terms(s: &Spec, o: &Object, rq: &Require, rels: &Rels) -> Vec<F
     errs.extend(check_some_scopes(&rq.tree, rels).into_iter().map(&at));
     for t in rq.tree.leaves_deep() {
         let b = t.builtin();
-        if matches!(b, "some" | "element" | "declared" | "slot" | "slot_held" | "holds_at") {
+        if matches!(b, "some" | "element" | "element_held" | "declared" | "slot" | "slot_held" | "holds_at") {
             continue;
         }
         errs.extend(check_holds_every(s, o, t).into_iter().map(&at));

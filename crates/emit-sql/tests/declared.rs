@@ -207,13 +207,13 @@ fn a_setting_scope_reads_the_rows_its_setting_lists_under_the_element_and_calls_
     let (using, defs) = emitted(&view(expr));
     let rows = format!("jsonb_to_recordset({SETTING} -> demesne_element.v) AS demesne_slot(kind text, role text, slot text)");
     let edge = "(demesne_slot.kind = 'edge') AND (auth.doc_edge_slot_keyed(SUB, docs.id, demesne_element.v, demesne_slot.slot))";
-    let every = format!(
-        "jsonb_typeof({SETTING}) IS NOT DISTINCT FROM 'object' AND (EXISTS (SELECT 1 FROM {rows} WHERE demesne_slot.role = 'require') AND NOT EXISTS (SELECT 1 FROM {rows} WHERE demesne_slot.role = 'require' AND ({edge}) IS NOT TRUE))"
+    let passes = format!(
+        "(VALUES ('require'), ('except')) AS demesne_pass(v), LATERAL (SELECT * FROM {rows} WHERE demesne_slot.role = demesne_pass.v OFFSET 0) AS demesne_slot"
     );
-    let none = format!(
-        "jsonb_typeof({SETTING}) IS NOT DISTINCT FROM 'object' AND NOT EXISTS (SELECT 1 FROM {rows} WHERE demesne_slot.role = 'except' AND ({edge}) IS NOT FALSE)"
+    let both = format!(
+        "CASE WHEN jsonb_typeof({SETTING}) IS NOT DISTINCT FROM 'object' THEN (EXISTS (SELECT 1 FROM {rows} WHERE demesne_slot.role = 'require') AND NOT EXISTS (SELECT 1 FROM {passes} WHERE ({edge}) IS DISTINCT FROM (demesne_slot.role = 'require'))) ELSE false END"
     );
-    assert!(using.contains(&format!("WHERE ((CASE WHEN ({every}) THEN ({none}) ELSE false END))")), "{using}");
+    assert!(using.contains(&format!("WHERE (({both})))")), "require and except rows with one body are read in one pass:\n{using}");
     assert!(
         defs.iter().all(|d| !d.name.contains("_declared_by_")),
         "a setting scope needs no definer to read its rows: {:?}",

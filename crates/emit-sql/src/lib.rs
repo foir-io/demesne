@@ -52,6 +52,7 @@ pub struct Sql<'a> {
     asks: Asks,
     hoist: Option<&'a hoist::Hoist>,
     tail: Option<&'a tail::Tail>,
+    required_row: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +99,7 @@ impl<'a> Sql<'a> {
             asks: Asks::PerCall,
             hoist: None,
             tail: None,
+            required_row: None,
         }
     }
 

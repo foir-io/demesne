@@ -1232,11 +1232,11 @@ impl Parser {
     }
 
     fn parse_perm_and(&mut self) -> PResult<PermNode> {
-        let left = self.parse_perm_unary()?;
-        let mut kids = vec![left];
+        let mut kids = Vec::new();
+        self.push_conjunct(&mut kids)?;
         while self.is_kw("and") {
             self.advance();
-            kids.push(self.parse_perm_unary()?);
+            self.push_conjunct(&mut kids)?;
         }
         if kids.len() == 1
             && let Some(only) = kids.pop()
@@ -1244,6 +1244,19 @@ impl Parser {
             return Ok(only);
         }
         Ok(PermNode::And(kids))
+    }
+
+    fn push_conjunct(&mut self, kids: &mut Vec<PermNode>) -> PResult<()> {
+        let declared = self.starts_declared();
+        match self.parse_perm_unary()? {
+            PermNode::And(pair) if declared => kids.extend(pair),
+            node => kids.push(node),
+        }
+        Ok(())
+    }
+
+    fn starts_declared(&self) -> bool {
+        (self.is_kw("every") || self.is_kw("none")) && self.toks.get(self.i + 2).is_some_and(|t| t.kind == Tok::Ident && t.lit == "in")
     }
 
     fn parse_perm_unary(&mut self) -> PResult<PermNode> {
@@ -1267,6 +1280,9 @@ impl Parser {
             self.expect(Tok::RParen)?;
             return Ok(n);
         }
+        if self.starts_declared() {
+            return self.parse_declared();
+        }
         Ok(PermNode::Leaf(self.parse_term()?))
     }
 
@@ -1280,9 +1296,6 @@ impl Parser {
         }
         if self.is_kw("some") && self.toks.get(self.i + 2).is_some_and(|t| t.kind == Tok::Ident && t.lit == "in") {
             return Ok(Term { kind: TermKind::Builtin(self.parse_some()?), pos });
-        }
-        if (self.is_kw("every") || self.is_kw("none")) && self.toks.get(self.i + 2).is_some_and(|t| t.kind == Tok::Ident && t.lit == "in") {
-            return Ok(Term { kind: TermKind::Builtin(self.parse_declared()?), pos });
         }
         if self.is_kw("mode") {
             self.advance();
@@ -1315,7 +1328,8 @@ impl Parser {
         Ok(Term { kind: TermKind::Ref { ident, walk_verb }, pos })
     }
 
-    fn parse_declared(&mut self) -> PResult<Builtin> {
+    fn parse_declared(&mut self) -> PResult<PermNode> {
+        let pos = self.pos();
         let quantifier = if self.advance().lit == "every" { Quantifier::Every } else { Quantifier::None };
         let var = self.ident()?;
         self.expect_kw("in")?;
@@ -1336,6 +1350,7 @@ impl Parser {
         } else {
             Counted::AnyNumber
         };
+        let barred = self.parse_barred_beside(quantifier, filter.as_ref())?;
         if self.depth == MAX_NESTING {
             return Err(self.err(format!("parentheses nest more than {MAX_NESTING} deep")));
         }
@@ -1344,7 +1359,38 @@ impl Parser {
         let body = self.parse_perm_union()?;
         self.depth -= 1;
         self.expect(Tok::RParen)?;
-        Ok(Builtin::Declared(Box::new(DeclaredScope { quantifier, counted, var, source, filter, body })))
+        let scope = DeclaredScope { quantifier, counted, var, source, filter, body };
+        let leaf = |scope: DeclaredScope| PermNode::Leaf(Term { kind: TermKind::Builtin(Builtin::Declared(Box::new(scope))), pos });
+        Ok(match barred {
+            None => leaf(scope),
+            Some(barred) => {
+                let none = DeclaredScope { quantifier: Quantifier::None, counted: Counted::AnyNumber, filter: Some(barred), ..scope.clone() };
+                PermNode::And(vec![leaf(scope), leaf(none)])
+            }
+        })
+    }
+
+    fn parse_barred_beside(&mut self, quantifier: Quantifier, filter: Option<&(String, String)>) -> PResult<Option<(String, String)>> {
+        if !(self.is_kw("and") && self.next_is_kw("none") && self.toks.get(self.i + 2).is_some_and(|t| t.kind == Tok::Ident && t.lit == "where")) {
+            return Ok(None);
+        }
+        self.advance();
+        self.advance();
+        let (col, val) = self.parse_where()?.expect("the lookahead saw `where`");
+        match (quantifier, filter) {
+            (Quantifier::None, _) => Err(self.err("`and none where` follows an `every`: a `none` already bars every row it reads")),
+            (Quantifier::Every, None) => Err(self.err(format!(
+                "`and none where {col} = {}` needs the `every` to read only the rows of one value of {col}: write `every … where {col} = \"<value>\"`",
+                quote(&val)
+            ))),
+            (Quantifier::Every, Some((every_col, _))) if *every_col != col => {
+                Err(self.err(format!("`and none where` reads the column the `every` does: {} here, {} there", quote(&col), quote(every_col))))
+            }
+            (Quantifier::Every, Some((_, every_val))) if *every_val == val => {
+                Err(self.err(format!("`and none where {col} = {}` names the value the `every` reads: a row cannot be both required and barred", quote(&val))))
+            }
+            (Quantifier::Every, Some(_)) => Ok(Some((col, val))),
+        }
     }
 
     fn parse_some(&mut self) -> PResult<Builtin> {
@@ -1414,6 +1460,9 @@ impl Parser {
             "slot" => self.parse_term_slot()?,
             "holds_at" => self.parse_term_holds_at()?,
             "element" => {
+                if self.accept_kw("held") {
+                    return Ok(Builtin::ElementHeld(self.ident()?));
+                }
                 self.expect_kw("prefix")?;
                 Builtin::ElementPrefix(self.string()?)
             }
