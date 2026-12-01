@@ -219,12 +219,12 @@ impl Sql<'_> {
                 Ok(frags)
             }
             (Plan::Each(plans), PermNode::And(kids)) => {
-                let parts = self.and_parts(obj, pm, kids, rels, cust_claim)?;
+                let parts = self.unhoisted().and_parts(obj, pm, kids, rels, cust_claim)?;
                 let mut tested = Vec::with_capacity(parts.len());
                 for ((kid, part), plan) in parts.into_iter().zip(plans) {
-                    let held = match (kid, plan) {
-                        (_, Plan::Whole) | (None, _) => part,
-                        (Some(at), plan) => self.held_part((obj, pm, &kids[at], rels, cust_claim), plan)?,
+                    let held = match kid {
+                        Some(at) => self.held_part((obj, pm, &kids[at], rels, cust_claim), plan)?,
+                        None => part,
                     };
                     tested.push(format!("{held} IS TRUE"));
                 }

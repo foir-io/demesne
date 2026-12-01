@@ -310,3 +310,24 @@ fn a_part_s_head_reads_a_setting_as_the_statement_s_own_read() {
         "the head reads the slots once for the statement, not where the some names them:\n{judged}"
     );
 }
+
+#[test]
+fn a_conjunction_s_head_hoists_only_the_reads_its_held_branches_name_twice() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let judged = read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + {write}) and (r1 + {SOME}))"))), "doc_composition_under"));
+    assert!(judged.contains(&format!(" OR (({}) IS TRUE AND ({}) IS TRUE) OR auth.doc_view_rest(", related(0), related(1))), "{judged}");
+    assert!(!judged.contains("demesne_read_"), "the somes the head drops read nothing for the statement:\n{judged}");
+    let judged = read_judgment(get(&definers(&parts_spec(&format!("owner + ((listed + r0 + {write}) and (r1 + listed + {SOME}))"))), "doc_composition_under"));
+    assert!(
+        judged.contains(&format!("jsonb_array_elements_text({CLAIM}'all_of')::jsonb)")) && judged.contains(" IS TRUE) OR auth.doc_view_rest("),
+        "the set the first part's head holds is read where it is named:\n{judged}"
+    );
+    assert!(!judged.contains("demesne_read_"), "a set the head names once, beside its copy in a dropped branch, stays inline:\n{judged}");
+    let light = "some r in rules_live prefix \"x.\" (every s in setting rule_slots where role = \"require\" (@slot(kind, \"x\") and shared))";
+    let judged =
+        read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + {write}) and (@claim(\"k1\", \"v1\") + {light}))"))), "doc_composition_under"));
+    assert!(
+        judged.contains(" IS TRUE) OR auth.doc_view_rest(") && judged.contains("jsonb_typeof((SELECT v FROM demesne_read_"),
+        "a part the head holds whole reads the slots it names twice once for the statement:\n{judged}"
+    );
+}
