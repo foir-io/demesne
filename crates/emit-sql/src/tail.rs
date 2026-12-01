@@ -3,6 +3,7 @@ use crate::chains::OWN_STATEMENT;
 use crate::genfn::{Execute, GenFn, Language, Param, Security};
 use crate::hoist::Hoist;
 use crate::rls::{Judged, flat_arms};
+use demesne_model::SpecExt;
 use demesne_model::analysis::Rels;
 use demesne_syntax::{Object, Perm, PermNode};
 use std::collections::BTreeSet;
@@ -153,17 +154,54 @@ impl Sql<'_> {
     }
 
     fn parts_head(&self, (obj, pm, kids, rels, cust_claim): (&Object, &Perm, &[PermNode], &Rels<'_>, &str), room: usize) -> R<Option<(Plan, usize)>> {
-        let (mut plans, mut used) = (Vec::new(), 0);
+        let (mut planned, mut used) = (Vec::new(), 0);
         for (kid, part) in self.and_parts(obj, pm, kids, rels, cust_claim)? {
-            let planned = match kid {
+            let head = match kid {
                 Some(at) => self.head_plan((obj, pm, &kids[at], rels, cust_claim), room - used)?,
                 None => light(&[part], room - used),
             };
-            let Some((plan, starts)) = planned else { return Ok(None) };
-            plans.push(plan);
+            let Some((plan, starts)) = head else { return Ok(None) };
+            planned.push((kid, plan, starts));
             used += starts;
         }
-        Ok(Some((if plans.iter().all(|plan| matches!(plan, Plan::Whole)) { Plan::Whole } else { Plan::Each(plans) }, used)))
+        if planned.iter().all(|(_, plan, _)| matches!(plan, Plan::Whole)) {
+            return Ok(Some((Plan::Whole, used)));
+        }
+        let (mut plans, mut used) = (Vec::with_capacity(planned.len()), 0);
+        for (kid, plan, starts) in planned {
+            let Some(at) = kid else {
+                plans.push(plan);
+                used += starts;
+                continue;
+            };
+            let Some(plan) = self.first_named(&kids[at], plan, rels) else { return Ok(None) };
+            used += sub_selects(&self.head_frags((obj, pm, &kids[at], rels, cust_claim), &plan)?);
+            plans.push(plan);
+        }
+        Ok(Some((Plan::Each(plans), used)))
+    }
+
+    fn first_named(&self, n: &PermNode, plan: Plan, rels: &Rels<'_>) -> Option<Plan> {
+        let arms = flat_arms(n);
+        let (whole, part) = match plan {
+            Plan::Whole => (arms.len(), None),
+            Plan::Arms(whole, part) => (whole, part),
+            Plan::Each(plans) => return Some(Plan::Each(plans)),
+        };
+        match arms[..whole].iter().position(|arm| !self.bulk(arm, rels)) {
+            Some(at) if at + 1 == arms.len() => Some(Plan::Whole),
+            Some(at) => Some(Plan::Arms(at + 1, None)),
+            None => part.map(|part| Plan::Arms(whole, Some(part))),
+        }
+    }
+
+    fn bulk(&self, n: &PermNode, rels: &Rels<'_>) -> bool {
+        match n {
+            PermNode::Leaf(t) => t.builtin() == "claim" || rels.get(t.ident()).is_some_and(|r| self.s.transient_set(Some(r))),
+            PermNode::Not(_) => false,
+            PermNode::Or(kids) => kids.iter().all(|kid| self.bulk(kid, rels)),
+            PermNode::And(kids) => kids.iter().any(|kid| self.bulk(kid, rels)),
+        }
     }
 
     fn head_frags(&self, (obj, pm, n, rels, cust_claim): Judged<'_>, plan: &Plan) -> R<Vec<String>> {

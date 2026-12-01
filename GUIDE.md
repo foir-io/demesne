@@ -1791,9 +1791,9 @@ before the last `some`, whatever their order in the text.
 
 An arm too heavy for the head can still leave its first arms there when it is a
 conjunction. In `owner + ((a + b + some …) and (c + d + some …))`, where every
-part begins with arms light enough for the head, the head holds those first arms
-of each part, each part tested `IS TRUE`, joined by `AND`:
-`… OR ((a OR b) IS TRUE AND (c OR d) IS TRUE) OR auth.doc_delete_rest(…)`. It
+part begins with arms light enough for the head and `a` and `c` are relations,
+the head holds the first arm of each part, each part tested `IS TRUE`, joined by
+`AND`: `… OR ((a) IS TRUE AND (c) IS TRUE) OR auth.doc_delete_rest(…)`. It
 admits only where each part admits on the arms it holds, which are the arms the
 conjunction would have read first anyway, and otherwise answers false, never
 unknown, so the tail judges the conjunction again from its start and an unknown
@@ -1802,6 +1802,24 @@ parenthesized group inside a part is counted arm by arm, a conjunction inside a
 part leaves its own head the same way, and the arms count against the head's
 budget. A conjunction is left to the tail whole when one of its parts has no
 light first arm, or when the budget has no room left for one.
+
+A part's head ends at its first arm that admits by more than a claim. An arm
+admits only by a claim when it is an `@claim` test or a relation to a
+`transient set` subject, alone, narrowed by `and`, or joined by `+` with others
+of the kind. Such a claim grants a whole part in bulk, and few requests carry
+it. The head keeps the ones written before the arm that ends it, which the
+conjunction reads first anyway, and leaves every arm after that arm to the
+tail, where it starts no sub-select for a request the head admits and none
+before the call for one it does not. A part whose light first arms all admit
+only by a claim leaves the conjunction to the tail whole: its head would admit
+almost no request, and every other request would pay for the sub-selects it
+starts. In `owner + (((@row(owned, "true") and owner) + @claim("writes_all",
+"true") + writers + some …) and (c + d + some …))`, with `writers` such a
+relation, the head holds `@row(owned, "true") and owner` of the first part and
+`c` of the second. Written `(@claim("writes_all", "true") + writers + (@row(owned,
+"true") and owner) + some …)`, the first part's head is the three arms in that
+order. Without the owner's arm, the first part admits only by a claim and the
+head stops at `owner`.
 
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it

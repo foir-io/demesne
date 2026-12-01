@@ -42,8 +42,8 @@ fn settings() -> Vec<(&'static str, Option<String>, Option<&'static str>)> {
         ("slots not JSON", Some(ann("")), Some("{read.x.1")),
         ("slots an array", Some(ann("")), Some("[1, 2]")),
         ("slots unset", Some(ann("")), None),
-        ("first part unknown, its tail raising, the second part's head raising", Some(held_a_number("")), Some(READ_SLOT_NOT_A_LIST)),
-        ("first part's head admitting, the second part's head raising", Some(ann(r#","k0":"v0""#)), Some("{read.x.1")),
+        ("first part unknown, its tail raising, the second part raising", Some(held_a_number("")), Some(READ_SLOT_NOT_A_LIST)),
+        ("first part's head admitting, the second part raising", Some(ann(r#","k0":"v0""#)), Some("{read.x.1")),
         ("first part's head admitting, the second part's slot list not a list", Some(ann(r#","k0":"v0""#)), Some(READ_SLOT_NOT_A_LIST)),
         ("first part's head false, its tail raising", Some(held_a_number(r#","k0":"no""#)), Some(SLOTS)),
         ("first part's head admitting, the second part's tail raising", Some(held_a_number(r#","k0":"v0""#)), Some(SLOTS)),
@@ -235,21 +235,21 @@ fn a_conjunction_s_head_answers_and_raises_as_the_conjunction_judged_whole_does(
     }
     assert_eq!(answered(&got, "as issued", "under_gone g_light delete NULL"), &Ok("true".into()), "both parts' light branches admit the whole");
     assert_eq!(answered(&got, "as issued", "under_gone g_lightd delete NULL"), &Ok("true".into()), "the first part's head and the second part's tail admit");
-    assert_eq!(answered(&got, "as issued", "under_gone g_heavy delete NULL"), &Ok("true".into()), "the first part's tail and the second part's head admit");
+    assert_eq!(answered(&got, "as issued", "under_gone g_heavy delete NULL"), &Ok("true".into()), "the first part's tail and the second part admit");
     assert_eq!(answered(&got, "as issued", "under_gone g_none delete NULL"), &Ok("false".into()), "no branch of the first part admits");
     assert_eq!(answered(&got, "first part's claim", "under_gone g_mine delete NULL"), &Ok("true".into()), "a claim and the owner admit in the head");
     let headless = "a claim in a conjunction whose second part has no light branch";
     assert_eq!(answered(&got, headless, "under g_none read NULL"), &Ok("false".into()), "the claim admits the first part, the second part is false");
     for relation in ["under_gone", "under"] {
-        let order = answered(&got, "first part unknown, its tail raising, the second part's head raising", &format!("{relation} g_heavy delete NULL"));
+        let order = answered(&got, "first part unknown, its tail raising, the second part raising", &format!("{relation} g_heavy delete NULL"));
         assert!(
             order.as_ref().is_err_and(|e| e.starts_with(SCALAR)),
-            "{relation}: a first part the head can't decide is judged to its end before the second part's head is read: {order:?}"
+            "{relation}: a first part the head can't decide is judged to its end before the second part is read: {order:?}"
         );
-        let second = answered(&got, "first part's head admitting, the second part's head raising", &format!("{relation} g_heavy delete NULL"));
-        assert!(second.as_ref().is_err_and(|e| e.starts_with(NOT_JSON)), "{relation}: the second part's head raises once the first admits: {second:?}");
+        let second = answered(&got, "first part's head admitting, the second part raising", &format!("{relation} g_heavy delete NULL"));
+        assert!(second.as_ref().is_err_and(|e| e.starts_with(NOT_JSON)), "{relation}: the second part raises once the first part's head admits: {second:?}");
         let control = answered(&got, "first part's head admitting, the second part's slot list not a list", &format!("{relation} g_heavy delete NULL"));
-        assert!(control.as_ref().is_err_and(|e| e.starts_with(NOT_A_LIST)), "{relation}: those slots raise in the second part's head: {control:?}");
+        assert!(control.as_ref().is_err_and(|e| e.starts_with(NOT_A_LIST)), "{relation}: those slots raise in the second part: {control:?}");
         let false_first = answered(&got, "first part's head false, its tail raising", &format!("{relation} g_heavy delete NULL"));
         assert!(false_first.as_ref().is_err_and(|e| e.starts_with(SCALAR)), "{relation}: a head that is false reads on into the tail: {false_first:?}");
         let second_tail = answered(&got, "first part's head admitting, the second part's tail raising", &format!("{relation} g_lightd delete NULL"));
