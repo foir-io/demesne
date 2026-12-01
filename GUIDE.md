@@ -1789,6 +1789,20 @@ parenthesized group counts as one term that is not a bare `some`. So
 `owner + (some … + some …) + some r in … ( … )` compiles the parenthesized pair
 before the last `some`, whatever their order in the text.
 
+An arm too heavy for the head can still leave its first arms there when it is a
+conjunction. In `owner + ((a + b + some …) and (c + d + some …))`, where every
+part begins with arms light enough for the head, the head holds those first arms
+of each part, each part tested `IS TRUE`, joined by `AND`:
+`… OR ((a OR b) IS TRUE AND (c OR d) IS TRUE) OR auth.doc_delete_rest(…)`. It
+admits only where each part admits on the arms it holds, which are the arms the
+conjunction would have read first anyway, and otherwise answers false, never
+unknown, so the tail judges the conjunction again from its start and an unknown
+part, or an error in a part's later arms, surfaces where it did. A
+parenthesized group inside a part is counted arm by arm, a conjunction inside a
+part leaves its own head the same way, and the arms count against the head's
+budget. A conjunction is left to the tail whole when one of its parts has no
+light first arm, or when the budget has no room left for one.
+
 The function takes the token as its last argument, `p_statement`. NULL judges
 each call on its own, which is what a function demesne emits passes when it
 calls one, with one exception: a chain's function passes its own token on to
