@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v9.4.0
 
 A chain's ancestor judgment keeps the light first arms of a conjunction in its
 head. A rule written `delegates + ((<delete part>) and (<read part>))`, where
