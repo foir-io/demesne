@@ -2,6 +2,9 @@ use crate::Sql;
 use crate::chains::OWN_STATEMENT;
 use crate::genfn::{Execute, GenFn, Language, Param, Security};
 use crate::hoist::Hoist;
+use crate::rls::{Judged, flat_arms};
+use demesne_model::analysis::Rels;
+use demesne_syntax::{Object, Perm, PermNode};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Mutex;
@@ -12,8 +15,9 @@ const NAME_BYTES: usize = 63;
 const NAMES_TRIED: usize = 64;
 // Postgres starts every sub-select of a statement whether or not it is reached, about half a microsecond each, and a
 // call to the tail's function costs about two and a half when it is reached. The head keeps, in the order they compile,
-// the arms light enough to judge before the call (at most LIGHT_ARM sub-selects each, HEAD in all), and a tail with
-// fewer than WORTH_A_CALL stays inline.
+// the terms light enough to judge before the call (at most LIGHT_ARM sub-selects each, HEAD in all), and a tail with
+// fewer than WORTH_A_CALL stays inline. An arm the head cannot hold whole leaves its own head before the call, and the
+// tail judges that arm again from its start, so the head answers only where the arm would already have answered.
 const LIGHT_ARM: usize = 8;
 const HEAD: usize = 24;
 const WORTH_A_CALL: usize = 5;
@@ -45,16 +49,25 @@ impl Tail {
         }
     }
 
-    pub(crate) fn split(&self, judge: Sql<'_>, arms: usize, render: impl Fn(Sql<'_>, Range<usize>) -> R<Vec<String>>) -> R<Vec<String>> {
-        let (mut head, mut starts) = (0, 0);
+    pub(crate) fn split(
+        &self,
+        judge: Sql<'_>,
+        arms: usize,
+        render: impl Fn(Sql<'_>, Range<usize>) -> R<Vec<String>>,
+        head_of: impl Fn(Sql<'_>, usize, usize) -> R<Option<Head>>,
+    ) -> R<Vec<String>> {
+        let (mut head, mut starts, mut part) = (0, 0, false);
         while head < arms {
-            let light = sub_selects(&render(judge.unhoisted(), head..head + 1)?);
-            if light > LIGHT_ARM || starts + light > HEAD {
-                break;
+            match head_of(judge.unhoisted(), head, HEAD - starts)? {
+                Some(Head { whole: true, starts: light, .. }) => (head, starts) = (head + 1, starts + light),
+                Some(_) => {
+                    part = true;
+                    break;
+                }
+                None => break,
             }
-            (head, starts) = (head + 1, starts + light);
         }
-        let tail = if head == 0 || head == arms || sub_selects(&render(judge.unhoisted(), head..arms)?) < WORTH_A_CALL {
+        let tail = if (head == 0 && !part) || head == arms || sub_selects(&render(judge.unhoisted(), head..arms)?) < WORTH_A_CALL {
             None
         } else {
             let query = self.hoist.once_a_query(|| {
@@ -72,7 +85,8 @@ impl Tail {
         let call = format!("{}.{name}({t}.tableoid, {t}.ctid, {OWN_STATEMENT})", self.schema, t = self.table);
         *made = Some((name, rest_body(&query)));
         drop(made);
-        Ok(render(judge, 0..head)?.into_iter().chain([call]).collect())
+        let partial = if part { head_of(judge, head, HEAD - starts)?.map(|h| h.frags).unwrap_or_default() } else { Vec::new() };
+        Ok(render(judge, 0..head)?.into_iter().chain(partial).chain([call]).collect())
     }
 
     pub(crate) fn made(&self) -> Option<(String, String)> {
@@ -89,6 +103,107 @@ impl Tail {
 
 fn sub_selects(frags: &[String]) -> usize {
     frags.iter().map(|frag| frag.matches("SELECT").count()).sum()
+}
+
+#[derive(Debug)]
+pub(crate) struct Head {
+    frags: Vec<String>,
+    starts: usize,
+    whole: bool,
+}
+
+#[derive(Debug)]
+enum Plan {
+    Whole,
+    Arms(usize, Option<Box<Plan>>),
+    Each(Vec<Plan>),
+}
+
+impl Sql<'_> {
+    pub(crate) fn head_of(&self, at: Judged<'_>, room: usize) -> R<Option<Head>> {
+        let Some((plan, starts)) = self.unhoisted().head_plan(at, room)? else { return Ok(None) };
+        let frags = self.head_frags(at, &plan)?;
+        Ok(Some(Head { whole: matches!(plan, Plan::Whole), frags, starts }))
+    }
+
+    fn head_plan(&self, (obj, pm, n, rels, cust_claim): Judged<'_>, room: usize) -> R<Option<(Plan, usize)>> {
+        match n {
+            PermNode::Leaf(_) | PermNode::Not(_) => Ok(light(&self.node_frags(obj, pm, n, rels, cust_claim)?, room)),
+            PermNode::Or(_) => self.arms_head((obj, pm, n, rels, cust_claim), room),
+            PermNode::And(kids) => self.parts_head((obj, pm, kids, rels, cust_claim), room),
+        }
+    }
+
+    fn arms_head(&self, (obj, pm, n, rels, cust_claim): Judged<'_>, room: usize) -> R<Option<(Plan, usize)>> {
+        let arms = flat_arms(n);
+        let (mut whole, mut used, mut judged) = (0, 0, false);
+        while whole < arms.len() {
+            let Some((plan, starts)) = self.head_plan((obj, pm, arms[whole], rels, cust_claim), room - used)? else { break };
+            if !matches!(plan, Plan::Whole) {
+                return Ok(Some((Plan::Arms(whole, Some(Box::new(plan))), used + starts)));
+            }
+            judged |= !self.node_frags(obj, pm, arms[whole], rels, cust_claim)?.is_empty();
+            (whole, used) = (whole + 1, used + starts);
+        }
+        Ok(match whole {
+            _ if whole == arms.len() => Some((Plan::Whole, used)),
+            _ if !judged => None,
+            _ => Some((Plan::Arms(whole, None), used)),
+        })
+    }
+
+    fn parts_head(&self, (obj, pm, kids, rels, cust_claim): (&Object, &Perm, &[PermNode], &Rels<'_>, &str), room: usize) -> R<Option<(Plan, usize)>> {
+        let (mut plans, mut used) = (Vec::new(), 0);
+        for (kid, part) in self.and_parts(obj, pm, kids, rels, cust_claim)? {
+            let planned = match kid {
+                Some(at) => self.head_plan((obj, pm, &kids[at], rels, cust_claim), room - used)?,
+                None => light(&[part], room - used),
+            };
+            let Some((plan, starts)) = planned else { return Ok(None) };
+            plans.push(plan);
+            used += starts;
+        }
+        Ok(Some((if plans.iter().all(|plan| matches!(plan, Plan::Whole)) { Plan::Whole } else { Plan::Each(plans) }, used)))
+    }
+
+    fn head_frags(&self, (obj, pm, n, rels, cust_claim): Judged<'_>, plan: &Plan) -> R<Vec<String>> {
+        match (plan, n) {
+            (Plan::Whole, _) => self.node_frags(obj, pm, n, rels, cust_claim),
+            (Plan::Arms(whole, part), _) => {
+                let arms = flat_arms(n);
+                let mut frags = Vec::new();
+                for arm in &arms[..*whole] {
+                    frags.extend(self.node_frags(obj, pm, arm, rels, cust_claim)?);
+                }
+                if let Some(part) = part {
+                    frags.extend(self.head_frags((obj, pm, arms[*whole], rels, cust_claim), part)?);
+                }
+                Ok(frags)
+            }
+            (Plan::Each(plans), PermNode::And(kids)) => {
+                let parts = self.and_parts(obj, pm, kids, rels, cust_claim)?;
+                let mut tested = Vec::with_capacity(parts.len());
+                for ((kid, part), plan) in parts.into_iter().zip(plans) {
+                    let held = match (kid, plan) {
+                        (_, Plan::Whole) | (None, _) => part,
+                        (Some(at), plan) => self.held_part((obj, pm, &kids[at], rels, cust_claim), plan)?,
+                    };
+                    tested.push(format!("{held} IS TRUE"));
+                }
+                Ok(vec![format!("({})", tested.join(" AND "))])
+            }
+            (Plan::Each(_), _) => unreachable!("only a conjunction's head tests each of its parts"),
+        }
+    }
+
+    fn held_part(&self, at: Judged<'_>, plan: &Plan) -> R<String> {
+        Ok(format!("({})", self.head_frags(at, plan)?.join(" OR ")))
+    }
+}
+
+fn light(frags: &[String], room: usize) -> Option<(Plan, usize)> {
+    let starts = sub_selects(frags);
+    (starts <= LIGHT_ARM && starts <= room).then_some((Plan::Whole, starts))
 }
 
 pub(crate) fn rest_body(query: &str) -> String {

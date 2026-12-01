@@ -112,7 +112,7 @@ fn install(db: &mut Client, tag: &str, form: Form, table: Table) -> Installed {
     }
     let definers = match form {
         Form::TailCalled => definers,
-        Form::Whole => hoisted::plain(&split::unsplit(&definers)),
+        Form::Whole => hoisted::plain(&split::unsplit(&split::without_partial_heads(&definers).0)),
     };
     assert_eq!(definers.contains("_rest"), form == Form::TailCalled, "judged whole, no judgment calls a tail");
     let docs = match table {

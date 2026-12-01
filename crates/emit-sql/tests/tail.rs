@@ -160,3 +160,58 @@ fn a_composition_keys_its_memo_by_every_setting_its_tail_reads() {
         under.body
     );
 }
+
+const CLAIM: &str = "(SELECT current_setting('request.jwt.claims', true)::json ->> ";
+
+fn claimed(key: &str) -> String {
+    format!("{CLAIM}'{key}') = 'v{}'", &key[1..])
+}
+
+#[test]
+fn a_conjunction_the_head_cannot_hold_leaves_the_light_first_branches_of_each_part_before_the_call() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let defs = definers(&spec("doc", 0, &format!("owner + ((@claim(\"k0\", \"v0\") + {write}) and (@claim(\"k1\", \"v1\") + grantee:read + {SOME}))")));
+    let judged = read_judgment(get(&defs, "doc_composition_under"));
+    let (k0, k1) = (claimed("k0"), claimed("k1"));
+    let grants = format!("auth.doc_acl_grants_inside({CLAIM}'sub'), docs.id, 'read')");
+    let held = format!(" OR (({k0}) IS TRUE AND ({k1} OR {grants}) IS TRUE) OR auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)");
+    assert!(judged.contains(&held), "each part's light branches, each held true, before the tail:\n{judged}");
+    assert!(!judged.contains("unnest("), "no part's heavy branch starts in the head:\n{judged}");
+    let tail = split::rests_of(&defs).into_iter().next().expect("one tail").tail();
+    assert!(
+        tail.starts_with(&format!("(({k0} OR EXISTS (SELECT 1 FROM unnest(docs.rules_live)")),
+        "the tail judges the conjunction again from its start:\n{tail}"
+    );
+    assert!(tail.contains(&format!(") AND ({k1} OR {grants} OR EXISTS (SELECT 1 FROM unnest(")), "{tail}");
+}
+
+#[test]
+fn a_conjunction_keeps_no_head_unless_every_part_has_a_light_first_branch_and_the_budget_has_room() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let both = format!("((@claim(\"k0\", \"v0\") + {write}) and (@claim(\"k1\", \"v1\") + {SOME}))");
+    let claims = |n: usize| (2..2 + n).map(|i| format!(" + @claim(\"k{i}\", \"v{i}\")")).collect::<Vec<_>>().concat();
+    for (why, view, held) in [
+        ("a part whose first branch is heavy", format!("owner + (({write} + {SOME}) and (@claim(\"k1\", \"v1\") + {SOME}))"), false),
+        ("the owner and 21 claims start 22, the parts' heads 2 more", format!("owner{} + {both}", claims(21)), true),
+        ("the owner and 22 claims start 23, one short of the parts' heads", format!("owner{} + {both}", claims(22)), false),
+    ] {
+        let judged = read_judgment(get(&defs_of(&view), "doc_composition_under"));
+        assert!(judged.contains("auth.doc_view_rest("), "{why}: a tail:\n{judged}");
+        assert_eq!(judged.contains(") IS TRUE AND ("), held, "{why}:\n{judged}");
+    }
+}
+
+#[test]
+fn a_part_s_head_holds_a_conjunction_inside_it_the_same_way() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let inner = format!("((@claim(\"k2\", \"v2\") + {write}) and (@claim(\"k3\", \"v3\") + {SOME}))");
+    let defs = definers(&spec("doc", 0, &format!("owner + ((@claim(\"k0\", \"v0\") + {write}) and (@claim(\"k1\", \"v1\") + {inner}))")));
+    let judged = read_judgment(get(&defs, "doc_composition_under"));
+    let (k0, k1, k2, k3) = (claimed("k0"), claimed("k1"), claimed("k2"), claimed("k3"));
+    let held = format!(" OR (({k0}) IS TRUE AND ({k1} OR (({k2}) IS TRUE AND ({k3}) IS TRUE)) IS TRUE) OR auth.doc_view_rest(");
+    assert!(judged.contains(&held), "the second part's head is its claim, then its conjunction's head:\n{judged}");
+}
+
+fn defs_of(view: &str) -> Vec<GenFn> {
+    definers(&spec("doc", 0, view))
+}
