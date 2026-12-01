@@ -1,5 +1,22 @@
 # Changelog
 
+## v9.4.0
+
+A chain's ancestor judgment keeps the light first arms of a conjunction in its
+head. A rule written `delegates + ((<delete part>) and (<read part>))`, where
+each part begins with ownership or a claim and ends in heavy `some` terms, kept
+only the delegates in its head and judged the conjunction in the tail, so a
+caller who owns the row paid the tail's call and every sub-select it starts. The
+head now holds each part's light first arms, each part tested `IS TRUE`, joined
+by `AND`, before the call, and the tail judges the conjunction again from its
+start, so every answer, every error and the order they surface in are as
+before. These arms count against the head's budget of 24 sub-selects. A
+part's head ends at its first arm that admits by more than a claim (an `@claim`
+test or a relation to a `transient set` subject), and a conjunction one of whose
+parts admits in its light first arms only by a claim is left to the tail whole
+as before: such a head would admit almost no request and cost every other one
+its sub-selects. Every specification in demesne's own corpus emits as it did.
+
 ## v9.3.2
 
 The access surface finds an object's visibility where `track visibility` does.

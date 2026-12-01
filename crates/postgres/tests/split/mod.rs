@@ -35,3 +35,42 @@ pub(crate) fn unsplit(sql: &str) -> String {
     }
     out
 }
+
+pub(crate) fn without_partial_heads(sql: &str) -> (String, usize) {
+    let calls: Vec<String> = sql.split("\n\n").filter_map(rest_of).map(|rest| rest.call).collect();
+    let (mut out, mut stripped) = (sql.to_string(), 0);
+    for call in &calls {
+        let mut from = 0;
+        while let Some(found) = out[from..].find(call.as_str()) {
+            let at = from + found;
+            let partial = out[..at].strip_suffix(" OR ").filter(|before| before.ends_with(" IS TRUE)")).map(opening);
+            match partial {
+                Some(open) => {
+                    out.replace_range(open..at, "");
+                    stripped += 1;
+                    from = open + call.len();
+                }
+                None => from = at + call.len(),
+            }
+        }
+    }
+    (out, stripped)
+}
+
+fn opening(text: &str) -> usize {
+    let (mut depth, mut quoted) = (0usize, false);
+    for (at, c) in text.char_indices().rev() {
+        match c {
+            '\'' => quoted = !quoted,
+            ')' if !quoted => depth += 1,
+            '(' if !quoted => {
+                depth = depth.checked_sub(1).unwrap_or_else(|| panic!("balanced: {text:.200}"));
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("a closing parenthesis opens: {text:.200}")
+}

@@ -457,14 +457,12 @@ impl Sql<'_> {
         let (named, scoped_grant) = self.rls_expr_top_branches(obj, pm, &mut branches)?;
         let block_terms = match tail {
             Some(tail) => {
-                let arms = match &pm.tree {
-                    PermNode::Or(kids) => compiled_order(kids),
-                    whole => vec![whole],
-                };
+                let arms = flat_arms(&pm.tree);
                 let render = |judge: Sql<'_>, at: std::ops::Range<usize>| -> R<Vec<String>> {
                     Ok(arms[at].iter().map(|arm| judge.node_frags(obj, pm, arm, &rels, cust_claim)).collect::<R<Vec<_>>>()?.concat())
                 };
-                tail.split(*self, arms.len(), render)?
+                let head_of = |judge: Sql<'_>, at: usize, room: usize| judge.head_of((obj, pm, arms[at], &rels, cust_claim), room);
+                tail.split(*self, arms.len(), render, head_of)?
             }
             None => self.node_frags(obj, pm, &pm.tree, &rels, cust_claim)?,
         };
@@ -801,20 +799,11 @@ impl Sql<'_> {
                 Ok(out)
             }
             PermNode::And(kids) => {
-                let mut frags = Vec::with_capacity(kids.len());
-                while frags.len() < kids.len() {
-                    let at = frags.len();
-                    let pair = kids.get(at + 1).and_then(|next| barred_beside(&kids[at], next)).filter(|_| !require);
-                    match pair.map(|pair| self.declared_pair(obj, pm, pair, rels, cust_claim)).transpose()?.flatten() {
-                        Some(fused) => frags.extend([vec![fused], Vec::new()]),
-                        None => frags.push(self.node_frags_mode(obj, pm, &kids[at], rels, cust_claim, require)?),
-                    }
-                }
-                let parts = conjuncts(kids, &frags);
+                let parts = self.and_parts_mode(obj, pm, kids, rels, cust_claim, require)?;
                 if parts.is_empty() {
                     return Ok(Vec::new());
                 }
-                Ok(vec![parts.join(" AND ")])
+                Ok(vec![parts.into_iter().map(|(_, part)| part).collect::<Vec<_>>().join(" AND ")])
             }
             PermNode::Not(k) => {
                 let kf = self.flipped().node_frags_mode(obj, pm, k, rels, cust_claim, require)?;
@@ -824,6 +813,23 @@ impl Sql<'_> {
                 Ok(vec![format!("({}) IS NOT TRUE", kf.join(" OR "))])
             }
         }
+    }
+
+    pub(crate) fn and_parts(&self, obj: &Object, pm: &Perm, kids: &[PermNode], rels: &Rels, cust_claim: &str) -> R<Vec<(Option<usize>, String)>> {
+        self.and_parts_mode(obj, pm, kids, rels, cust_claim, false)
+    }
+
+    fn and_parts_mode(&self, obj: &Object, pm: &Perm, kids: &[PermNode], rels: &Rels, cust_claim: &str, require: bool) -> R<Vec<(Option<usize>, String)>> {
+        let mut frags = Vec::with_capacity(kids.len());
+        while frags.len() < kids.len() {
+            let at = frags.len();
+            let pair = kids.get(at + 1).and_then(|next| barred_beside(&kids[at], next)).filter(|_| !require);
+            match pair.map(|pair| self.declared_pair(obj, pm, pair, rels, cust_claim)).transpose()?.flatten() {
+                Some(fused) => frags.extend([vec![fused], Vec::new()]),
+                None => frags.push(self.node_frags_mode(obj, pm, &kids[at], rels, cust_claim, require)?),
+            }
+        }
+        Ok(conjuncts(kids, &frags))
     }
 
     fn leaf_frags(&self, (obj, pm, t): (&Object, &Perm, &Term), rels: &Rels, cust_claim: &str, require: bool) -> R<Vec<String>> {
@@ -1927,6 +1933,13 @@ pub(crate) fn compiled_order(kids: &[PermNode]) -> Vec<&PermNode> {
     kids.iter().filter(|k| !is_some(k)).chain(kids.iter().filter(is_some)).collect()
 }
 
+pub(crate) fn flat_arms(n: &PermNode) -> Vec<&PermNode> {
+    match n {
+        PermNode::Or(kids) => compiled_order(kids).into_iter().flat_map(flat_arms).collect(),
+        arm => vec![arm],
+    }
+}
+
 fn barred_beside<'n>(every: &'n PermNode, none: &'n PermNode) -> Option<(&'n demesne_syntax::DeclaredScope, &'n demesne_syntax::DeclaredScope)> {
     let (every, none) = (every.term()?.declared_scope()?, none.term()?.declared_scope()?);
     let (Some((col, required)), Some((none_col, barred))) = (&every.filter, &none.filter) else { return None };
@@ -1948,20 +1961,20 @@ fn same_tree(a: &PermNode, b: &PermNode) -> bool {
     }
 }
 
-fn conjuncts(kids: &[PermNode], frags: &[Vec<String>]) -> Vec<String> {
+fn conjuncts(kids: &[PermNode], frags: &[Vec<String>]) -> Vec<(Option<usize>, String)> {
     let mut parts = Vec::new();
     let (mut scopes, mut scopes_at) = (Vec::new(), None);
-    for (k, kf) in kids.iter().zip(frags).filter(|(_, kf)| !kf.is_empty()) {
+    for (at, (k, kf)) in kids.iter().zip(frags).enumerate().filter(|(_, (_, kf))| !kf.is_empty()) {
         let part = format!("({})", kf.join(" OR "));
         if k.term().is_some_and(|t| t.declared_scope().is_some()) {
             scopes_at.get_or_insert(parts.len());
             scopes.push(part);
         } else {
-            parts.push(part);
+            parts.push((Some(at), part));
         }
     }
     if let Some(at) = scopes_at {
-        parts.insert(at, in_written_order(scopes));
+        parts.insert(at, (None, in_written_order(scopes)));
     }
     parts
 }

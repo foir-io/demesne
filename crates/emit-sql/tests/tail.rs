@@ -160,3 +160,174 @@ fn a_composition_keys_its_memo_by_every_setting_its_tail_reads() {
         under.body
     );
 }
+
+const CLAIM: &str = "(SELECT current_setting('request.jwt.claims', true)::json ->> ";
+
+fn related(n: usize) -> String {
+    format!("r{n}_id = {CLAIM}'sub')")
+}
+
+fn claimed(key: &str) -> String {
+    format!("{CLAIM}'{key}') = 'v{}'", &key[1..])
+}
+
+fn parts_spec(view: &str) -> String {
+    let lister = "subject lister { anchor estate; reach self; identifies all_of; roles none; transient set }\n";
+    let related = (0..4).map(|n| format!("  relation r{n}: member via r{n}_id\n")).collect::<Vec<_>>().concat();
+    spec("doc", 0, view).replacen("object doc {", &format!("{lister}object doc {{"), 1).replacen(
+        "  relation owner:",
+        &format!("{related}  relation listed: lister via kind_key\n  relation owner:"),
+        1,
+    )
+}
+
+#[test]
+fn a_conjunction_the_head_cannot_hold_leaves_the_light_first_branches_of_each_part_before_the_call() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let defs = definers(&parts_spec(&format!("owner + ((r0 + {write}) and (@claim(\"k1\", \"v1\") + r1 + grantee:read + {SOME}))")));
+    let judged = read_judgment(get(&defs, "doc_composition_under"));
+    let (r0, r1, k1) = (related(0), related(1), claimed("k1"));
+    let grants = format!("auth.doc_acl_grants_inside({CLAIM}'sub'), docs.id, 'read')");
+    let held = format!(" OR (({r0}) IS TRUE AND ({k1} OR {r1}) IS TRUE) OR auth.doc_view_rest(docs.tableoid, docs.ctid, p_statement)");
+    assert!(judged.contains(&held), "each part's light branches up to its first that is no bulk claim, each held true, before the tail:\n{judged}");
+    assert!(!judged.contains("unnest(") && !judged.contains("doc_acl_grants_inside("), "no branch after them starts in the head:\n{judged}");
+    let tail = split::rests_of(&defs).into_iter().next().expect("one tail").tail();
+    assert!(
+        tail.starts_with(&format!("(({r0} OR EXISTS (SELECT 1 FROM unnest(docs.rules_live)")),
+        "the tail judges the conjunction again from its start:\n{tail}"
+    );
+    assert!(tail.contains(&format!(") AND ({k1} OR {r1} OR {grants} OR EXISTS (SELECT 1 FROM unnest(")), "{tail}");
+}
+
+#[test]
+fn a_part_s_head_ends_at_its_first_branch_that_is_no_bulk_claim() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let (r0, r1, k0) = (related(0), related(1), claimed("k0"));
+    let judged = read_judgment(get(
+        &definers(&parts_spec(&format!("owner + ((@claim(\"k0\", \"v0\") + r0 + @claim(\"k2\", \"v2\") + r2 + {write}) and (r1 + grantee:read + {SOME}))"))),
+        "doc_composition_under",
+    ));
+    assert!(judged.contains(&format!(" OR (({k0} OR {r0}) IS TRUE AND ({r1}) IS TRUE) OR auth.doc_view_rest(")), "{judged}");
+    assert!(!judged.contains("->> 'k2'") && !judged.contains("r2_id") && !judged.contains("doc_acl_grants_inside("), "{judged}");
+    let judged = read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + @claim(\"k2\", \"v2\")) and (r1 + {SOME}))"))), "doc_composition_under"));
+    assert!(
+        judged.contains(&format!(" OR (({r0}) IS TRUE AND ({r1}) IS TRUE) OR auth.doc_view_rest(")),
+        "a part light enough to hold whole ends there too:\n{judged}"
+    );
+    let judged = read_judgment(get(
+        &definers(&parts_spec(&format!("owner + ((r0 + @claim(\"k2\", \"v2\")) and (r1 + @claim(\"k3\", \"v3\"))) + {SOME}"))),
+        "doc_composition_under",
+    ));
+    assert!(
+        judged.contains(&claimed("k2")) && judged.contains(&claimed("k3")) && judged.contains("auth.doc_view_rest("),
+        "a conjunction the head holds whole keeps every branch:\n{judged}"
+    );
+}
+
+#[test]
+fn a_conjunction_keeps_no_head_unless_every_part_has_a_light_first_branch_and_the_budget_has_room() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let both = format!("((r0 + {write}) and (r1 + {SOME}))");
+    let claims = |n: usize| (2..2 + n).map(|i| format!(" + @claim(\"k{i}\", \"v{i}\")")).collect::<Vec<_>>().concat();
+    for (why, view, held) in [
+        ("a part whose first branch is heavy", format!("owner + (({write} + {SOME}) and (r1 + {SOME}))"), false),
+        ("the owner and 21 claims start 22, the parts' heads 2 more", format!("owner{} + {both}", claims(21)), true),
+        ("the owner and 22 claims start 23, one short of the parts' heads", format!("owner{} + {both}", claims(22)), false),
+    ] {
+        let judged = read_judgment(get(&definers(&parts_spec(&view)), "doc_composition_under"));
+        assert!(judged.contains("auth.doc_view_rest("), "{why}: a tail:\n{judged}");
+        assert_eq!(judged.contains(" IS TRUE) OR auth.doc_view_rest("), held, "{why}:\n{judged}");
+    }
+}
+
+#[test]
+fn a_conjunction_keeps_no_head_when_a_part_s_head_admits_only_by_a_claim() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let row = "@row(kind_key, \"k\")";
+    for (why, first, held) in [
+        ("an @claim test", "@claim(\"k0\", \"v0\")".to_string(), false),
+        ("a transient set relation", "listed".to_string(), false),
+        ("both", "@claim(\"k0\", \"v0\") + listed".to_string(), false),
+        ("a claim narrowed by a row test", format!("@claim(\"k0\", \"v0\") and {row}"), false),
+        ("a relation narrowed by a claim", "r0 and @claim(\"k0\", \"v0\")".to_string(), false),
+        ("a claim beside a relation", "@claim(\"k0\", \"v0\") + r0".to_string(), true),
+        ("a relation narrowed by a row test", format!("{row} and r0"), true),
+        ("claims joined by +, narrowed by a row test", format!("(@claim(\"k0\", \"v0\") + listed) and {row}"), false),
+        ("a claim or a relation, narrowed by a row test", format!("(@claim(\"k0\", \"v0\") + r0) and {row}"), true),
+        ("a relation narrowed by a negated claim", "r0 and not @claim(\"k0\", \"v0\")".to_string(), true),
+    ] {
+        let judged = read_judgment(get(&definers(&parts_spec(&format!("owner + (({first} + {write}) and (r1 + {SOME}))"))), "doc_composition_under"));
+        assert!(judged.contains("auth.doc_view_rest("), "{why}: a tail:\n{judged}");
+        assert_eq!(judged.contains(" IS TRUE) OR auth.doc_view_rest("), held, "a first part whose head holds {why}:\n{judged}");
+    }
+    for (why, view) in [
+        ("a whole first part of claims", format!("owner + ((@claim(\"k0\", \"v0\") + listed) and (r1 + {SOME}))")),
+        ("a second part of claims", format!("owner + ((r0 + {write}) and (@claim(\"k1\", \"v1\") + {SOME}))")),
+    ] {
+        let judged = read_judgment(get(&definers(&parts_spec(&view)), "doc_composition_under"));
+        assert!(
+            judged.contains("auth.doc_view_rest(") && !judged.contains(" IS TRUE) OR auth.doc_view_rest("),
+            "{why}: no head for the conjunction:\n{judged}"
+        );
+    }
+}
+
+#[test]
+fn a_part_s_head_holds_a_conjunction_inside_it_the_same_way() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let inner = format!("((r2 + {write}) and (r3 + {SOME}))");
+    let (r0, r1, r2, r3, k1) = (related(0), related(1), related(2), related(3), claimed("k1"));
+    let judged =
+        read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + {write}) and (@claim(\"k1\", \"v1\") + {inner}))"))), "doc_composition_under"));
+    let held = format!(" OR (({r0}) IS TRUE AND ({k1} OR (({r2}) IS TRUE AND ({r3}) IS TRUE)) IS TRUE) OR auth.doc_view_rest(");
+    assert!(judged.contains(&held), "the second part's head is its claim, then its conjunction's head:\n{judged}");
+    let judged = read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + {write}) and (r1 + {inner}))"))), "doc_composition_under"));
+    let held = format!(" OR (({r0}) IS TRUE AND ({r1}) IS TRUE) OR auth.doc_view_rest(");
+    assert!(judged.contains(&held), "a relation ahead of the conjunction ends the part's head before it:\n{judged}");
+    let bulk = format!("((@claim(\"k2\", \"v2\") + {write}) and (r3 + {SOME}))");
+    let judged =
+        read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + {write}) and (@claim(\"k1\", \"v1\") + {bulk}))"))), "doc_composition_under"));
+    assert!(
+        judged.contains("auth.doc_view_rest(") && !judged.contains(" IS TRUE) OR auth.doc_view_rest("),
+        "a part whose head keeps only its claim, the conjunction inside it admitting only by one, leaves no head:\n{judged}"
+    );
+}
+
+#[test]
+fn a_part_s_head_reads_a_setting_as_the_statement_s_own_read() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let light = "some r in rules_live prefix \"x.\" (every s in setting rule_slots where role = \"require\" (@slot(kind, \"x\") and shared))";
+    let judged = read_judgment(get(
+        &definers(&parts_spec(&format!("owner + ((@claim(\"k0\", \"v0\") + {light} + {write}) and (r1 + {SOME}))"))),
+        "doc_composition_under",
+    ));
+    assert!(
+        judged.contains("starts_with(demesne_element.v, 'x.')") && judged.contains(" IS TRUE) OR auth.doc_view_rest("),
+        "the light some is in the first part's head:\n{judged}"
+    );
+    assert!(
+        judged.contains("jsonb_typeof((SELECT v FROM demesne_read_") && !judged.contains("jsonb_typeof((SELECT NULLIF(current_setting('request.rule_slots'"),
+        "the head reads the slots once for the statement, not where the some names them:\n{judged}"
+    );
+}
+
+#[test]
+fn a_conjunction_s_head_hoists_only_the_reads_its_held_branches_name_twice() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let judged = read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + {write}) and (r1 + {SOME}))"))), "doc_composition_under"));
+    assert!(judged.contains(&format!(" OR (({}) IS TRUE AND ({}) IS TRUE) OR auth.doc_view_rest(", related(0), related(1))), "{judged}");
+    assert!(!judged.contains("demesne_read_"), "the somes the head drops read nothing for the statement:\n{judged}");
+    let judged = read_judgment(get(&definers(&parts_spec(&format!("owner + ((listed + r0 + {write}) and (r1 + listed + {SOME}))"))), "doc_composition_under"));
+    assert!(
+        judged.contains(&format!("jsonb_array_elements_text({CLAIM}'all_of')::jsonb)")) && judged.contains(" IS TRUE) OR auth.doc_view_rest("),
+        "the set the first part's head holds is read where it is named:\n{judged}"
+    );
+    assert!(!judged.contains("demesne_read_"), "a set the head names once, beside its copy in a dropped branch, stays inline:\n{judged}");
+    let light = "some r in rules_live prefix \"x.\" (every s in setting rule_slots where role = \"require\" (@slot(kind, \"x\") and shared))";
+    let judged =
+        read_judgment(get(&definers(&parts_spec(&format!("owner + ((r0 + {write}) and (@claim(\"k1\", \"v1\") + {light}))"))), "doc_composition_under"));
+    assert!(
+        judged.contains(" IS TRUE) OR auth.doc_view_rest(") && judged.contains("jsonb_typeof((SELECT v FROM demesne_read_"),
+        "a part the head holds whole reads the slots it names twice once for the statement:\n{judged}"
+    );
+}
