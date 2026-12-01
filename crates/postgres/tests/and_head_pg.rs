@@ -31,6 +31,7 @@ fn settings() -> Vec<(&'static str, Option<String>, Option<&'static str>)> {
         ("first part's claim another value", Some(ann(r#","k0":"no""#)), Some(SLOTS)),
         ("second part's claim", Some(ann(r#","k1":"v1""#)), Some(SLOTS)),
         ("both parts' claims", Some(ann(r#","k0":"v0","k1":"v1""#)), Some(SLOTS)),
+        ("a claim in a conjunction whose second part has no light branch", Some(ann(r#","k2":"v2""#)), Some(SLOTS)),
         ("the claim before the conjunction", Some(ann(r#","k9":"v9""#)), Some(SLOTS)),
         ("a claim inside the heavy branches", Some(ann(r#","a1":"v""#)), Some(SLOTS)),
         ("claims not JSON", Some("not json".into()), Some(SLOTS)),
@@ -58,10 +59,14 @@ fn spec(rows: &str, auth: &str) -> String {
     let claims = (1..=8).map(|i| format!(" + @claim(\"a{i}\", \"v\")")).collect::<Vec<_>>().concat();
     let heavy = |verb: &str, chain: &str| format!("some r in rules_live prefix \"{verb}.h.\" held rules_held (shared + {chain}{claims})");
     format!(
-        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none; binds owner }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation owner: member via owner_id\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {}\n  relation under_gone: member via composition doc_routes(below_id, above_id) where chain = \"under_gone\" path route along {}\n  permission view = owner + {} + {} @rls maps select\n  permission delete = @claim(\"k9\", \"v9\") + ((@claim(\"k0\", \"v0\") + {} + {}) and (owner + @claim(\"k1\", \"v1\") + {} + {})) @rls maps delete blind\n}}\n",
+        "definers schema \"{auth}\"\ntables schema \"{rows}\"\ntopology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none; binds owner }}\nobject doc {{\n  table docs\n  scoped estate\n  nested 0\n  relation owner: member via owner_id\n  relation shared: member via edge doc_shares(member_id, doc_id) key rule\n  relation under: member via composition doc_routes(below_id, above_id) where chain = \"under\" path route along {}\n  relation under_gone: member via composition doc_routes(below_id, above_id) where chain = \"under_gone\" path route along {}\n  permission view = owner + {} + {} + ((@claim(\"k2\", \"v2\") + owner + {} + {}) and ({} + {})) @rls maps select\n  permission delete = @claim(\"k9\", \"v9\") + ((@claim(\"k0\", \"v0\") + {} + {}) and (owner + @claim(\"k1\", \"v1\") + {} + {})) @rls maps delete blind\n}}\n",
         hops("@holds_at(doc_id, rule for select)"),
         hops("@holds_at(doc_id, rule for delete)"),
         light("read"),
+        heavy("read", "under"),
+        light("gone"),
+        heavy("read", "under"),
+        heavy("gone", "under_gone"),
         heavy("read", "under"),
         light("gone"),
         heavy("gone", "under_gone"),
@@ -233,6 +238,8 @@ fn a_conjunction_s_head_answers_and_raises_as_the_conjunction_judged_whole_does(
     assert_eq!(answered(&got, "as issued", "under_gone g_heavy delete NULL"), &Ok("true".into()), "the first part's tail and the second part's head admit");
     assert_eq!(answered(&got, "as issued", "under_gone g_none delete NULL"), &Ok("false".into()), "no branch of the first part admits");
     assert_eq!(answered(&got, "first part's claim", "under_gone g_mine delete NULL"), &Ok("true".into()), "a claim and the owner admit in the head");
+    let headless = "a claim in a conjunction whose second part has no light branch";
+    assert_eq!(answered(&got, headless, "under g_none read NULL"), &Ok("false".into()), "the claim admits the first part, the second part is false");
     for relation in ["under_gone", "under"] {
         let order = answered(&got, "first part unknown, its tail raising, the second part's head raising", &format!("{relation} g_heavy delete NULL"));
         assert!(

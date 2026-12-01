@@ -197,7 +197,7 @@ fn a_conjunction_keeps_no_head_unless_every_part_has_a_light_first_branch_and_th
     ] {
         let judged = read_judgment(get(&defs_of(&view), "doc_composition_under"));
         assert!(judged.contains("auth.doc_view_rest("), "{why}: a tail:\n{judged}");
-        assert_eq!(judged.contains(") IS TRUE AND ("), held, "{why}:\n{judged}");
+        assert_eq!(judged.contains(" IS TRUE) OR auth.doc_view_rest("), held, "{why}:\n{judged}");
     }
 }
 
@@ -210,6 +210,24 @@ fn a_part_s_head_holds_a_conjunction_inside_it_the_same_way() {
     let (k0, k1, k2, k3) = (claimed("k0"), claimed("k1"), claimed("k2"), claimed("k3"));
     let held = format!(" OR (({k0}) IS TRUE AND ({k1} OR (({k2}) IS TRUE AND ({k3}) IS TRUE)) IS TRUE) OR auth.doc_view_rest(");
     assert!(judged.contains(&held), "the second part's head is its claim, then its conjunction's head:\n{judged}");
+}
+
+#[test]
+fn a_part_s_head_reads_a_setting_as_the_statement_s_own_read() {
+    let write = SOME.replace("\"read.\"", "\"write.\"");
+    let light = "some r in rules_live prefix \"x.\" (every s in setting rule_slots where role = \"require\" (@slot(kind, \"x\") and shared))";
+    let judged = read_judgment(get(
+        &defs_of(&format!("owner + ((@claim(\"k0\", \"v0\") + {light} + {write}) and (@claim(\"k1\", \"v1\") + {SOME}))")),
+        "doc_composition_under",
+    ));
+    assert!(
+        judged.contains("starts_with(demesne_element.v, 'x.')") && judged.contains(" IS TRUE) OR auth.doc_view_rest("),
+        "the light some is in the first part's head:\n{judged}"
+    );
+    assert!(
+        judged.contains("jsonb_typeof((SELECT v FROM demesne_read_") && !judged.contains("jsonb_typeof((SELECT NULLIF(current_setting('request.rule_slots'"),
+        "the head reads the slots once for the statement, not where the some names them:\n{judged}"
+    );
 }
 
 fn defs_of(view: &str) -> Vec<GenFn> {
