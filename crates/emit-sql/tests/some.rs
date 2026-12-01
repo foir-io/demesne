@@ -219,9 +219,20 @@ fn a_some_naming_principals_lists_them_on_the_rows_it_binds_and_no_one_else() {
     assert!(listing.contains(&named), "the owner is listed only where an element is bound:\n{listing}");
     assert!(listing.contains("'owner'::text, 'member'::text, owner_id"), "{listing}");
 
+    let guarded = shared("some r in tags ((@element prefix \"x.\" and owner) + grantee:read)");
+    let s = compile(&guarded).expect("compiles");
+    let rows = s.conditional_accessors(s.object_by_name("doc").expect("the object"));
+    assert!(rows.is_empty(), "a branch an element prefix guards is named, so no row admits anyone: {rows:#?}");
+    let listing = listing_body(&guarded, "docs_accessors");
+    let at_x = format!("EXISTS (SELECT 1 FROM unnest(tags) AS demesne_element(v) WHERE starts_with({EL}, 'x.'))");
+    assert!(
+        listing.contains(&format!("WHERE EXISTS (SELECT 1 FROM docs WHERE id = p_id AND {at_x})")),
+        "the owner is listed where an x. element is bound:\n{listing}"
+    );
+
     for (what, expr) in [
         ("a composition inside", "some r in tags (owner + parent)"),
-        ("an element test inside", "some r in tags ((@element prefix \"x.\" and owner) + grantee:read)"),
+        ("a negated element test inside", "some r in tags ((not @element prefix \"x.\" and owner) + grantee:read)"),
         ("conditions alone inside", "some r in tags (@kind(\"auditor\"))"),
     ] {
         let s = compile(&shared(expr)).unwrap_or_else(|e| panic!("{what}: {e}"));

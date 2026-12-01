@@ -126,3 +126,32 @@ fn a_column_keeps_the_nullability_it_was_added_with() {
     let nullable = |c| sc.column("docs", c).map(|c| c.nullable);
     assert_eq!((nullable("owner_id"), nullable("id")), (Some(true), Some(false)));
 }
+
+#[test]
+fn a_column_read_inside_a_some_is_bound_as_one_at_the_top_is() {
+    let mut sc = Schema::new();
+    for col in ["id", "estate_id", "owner_id", "tags", "visibility", "state"] {
+        sc.add_column("docs", col, "text", Nullability::Nullable);
+    }
+    let refused = |view: &str| {
+        let src = format!(
+            "topology {{ level estate }}\nsubject member {{ anchor estate; reach self; identifies sub; roles none }}\nobject doc {{\n  table docs\n  scoped estate\n  relation owner: member via owner_id\n  permission view = {view} @rls maps select\n}}\n"
+        );
+        refusals(&demesne_syntax::parse(&src).unwrap_or_else(|e| panic!("the spec parses: {e}\n{src}")), &sc)
+    };
+    for view in [
+        r#"owner + mode visibility = "public""#,
+        r#"owner + some r in tags prefix "read." (mode visibility = "public")"#,
+        r#"owner + some r in tags (@element prefix "read." and owner and @row(state, "live"))"#,
+    ] {
+        assert_eq!(refused(view), [] as [String; 0], "{view}");
+    }
+    for (view, what, col) in [
+        (r#"owner + mode visibilty = "public""#, "mode term", "visibilty"),
+        (r#"owner + some r in tags prefix "read." (mode visibilty = "public")"#, "mode term", "visibilty"),
+        (r#"owner + some r in tags (@element prefix "read." and owner and @row(stat, "live"))"#, "@row term", "stat"),
+        (r#"owner + some r in tagz (@element prefix "read." and owner)"#, "some term", "tagz"),
+    ] {
+        assert_eq!(refused(view), [format!("object doc {what}: table \"docs\" has no column \"{col}\"")], "{view}");
+    }
+}

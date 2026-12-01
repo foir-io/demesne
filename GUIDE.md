@@ -581,10 +581,14 @@ condition alone, is listed on the rows whose column holds an element the term
 binds by its prefix: the principals by name, the conditions as conditional rows
 on the same rows. An `every` over declared rows in the brackets is listed
 through its body, its `@slot` tests set aside, and a `none` beside it bars no
-one the listing names. Any other branch, one that tests the bound element, uses
-a keyed relation, a composition or a borrow, adds one conditional row with the
-`some` source, admitting every caller on a row whose column holds an element,
-beside the principals the other branches name. The `held` claim, the declared
+one the listing names. A branch one `@element prefix` test guards, `@element
+prefix "read.s." and (owner + mode access = "open")`, is listed as a `some` of
+its own with that prefix would be: what it names, on the rows whose column
+holds an element with the guard's prefix. Any other branch, one that tests the
+bound element otherwise, uses a keyed relation, a composition or a borrow, or
+is guarded but names nobody, adds one conditional row with the `some` source,
+admitting every caller on a row whose column holds an element, beside the
+principals the other branches name. The `held` claim, the declared
 rows' tests and a `none`'s bars are no row's to state, so they are left to
 `<table>_admits` as a claim conjunct is: the listing names candidates they may
 refuse, and never fewer callers than the policy admits.
@@ -796,7 +800,10 @@ inside a `some` term's brackets: `some r in tags prefix "read.s." ((mode
 visibility = "public") + owner)` names `visibility` as `mode visibility =
 "public"` at the top would. A `mode` term inside `every` or `none` brackets
 names none: those brackets are about the declared rows, whose fields can share
-a column's name.
+a column's name. The access surface reads and sets a row's visibility through
+the same terms: its column, and the visibilities it accepts, are those of the
+`mode` terms at the top of the permissions, or of those inside `some` brackets
+where none is at the top.
 
 In the accessor listing a row term beside a relation narrows it exactly, as a
 `mode` conjunct does: the relation's principals are listed only on rows where

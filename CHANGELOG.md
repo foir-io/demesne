@@ -1,5 +1,37 @@
 # Changelog
 
+## v9.3.2
+
+The access surface finds an object's visibility where `track visibility` does.
+9.3.1 let a `mode` term inside a `some` term's brackets name the column the
+changelog records, but the surface still read only the `mode` terms at the top
+of the permissions, so an object whose one `mode` term sat in a `some` had a
+surface with no column: reading or setting a row's visibility failed with a
+syntax error, and the visibilities it accepts were none. Its column and
+visibilities now come from the `mode` terms at the top of the permissions, or,
+where there are none, from those inside `some` brackets; a `mode` term inside
+`every` or `none` brackets is not read. Every specification with a `mode` term
+at the top keeps its surface.
+
+A reader listing names the readers of a branch of a `some` that one `@element
+prefix` test guards. Such a branch, `@element prefix "read.s." and (owner +
+grantee:read)`, made the whole `some` one conditional row admitting every
+caller on a row with an element, so a rule that joined two `some` terms into
+one with an OR body lost the owners and grantees its listing named. The branch
+is now listed as a `some` of its own with the guard's prefix: its principals
+by name and its conditions as conditional rows, on the rows whose column holds
+an element with that prefix. A guarded branch that names nobody stays the one
+conditional row it was, and every specification in demesne's own corpus emits
+as it did.
+
+`demesne check` binds the columns a `some` term reads. It looked up the
+columns of the `mode`, `@row`, `@self` and `@within` terms at the top of the
+permissions only, so a misspelled column inside a `some` term's brackets, or
+the `some` term's own array column, passed the check and failed only when the
+policy was applied. Both are now looked up in the live schema as a column at
+the top is; columns inside `every` or `none` brackets are left to the rule
+those brackets already have.
+
 ## v9.3.1
 
 A `mode` term inside a `some` term's brackets names the column `track
