@@ -1,5 +1,27 @@
 # Changelog
 
+## v10.0.0
+
+`track owner via <relation>` records an owner through the relation it names. A
+bare `track owner` reads the object's first relation `via <id> where <kind> =
+"<value>"`, so an object whose owner column has no kind column beside it could
+not track its owner at all. A named relation with a kind column is recorded as
+the bare form records it. A relation `via <column>` with no kind column names one
+subject type, and the changelog writes that type, as a quoted literal, as the
+principal kind of the `revoke` and the `grant` a change logs; the trigger fires
+on the owner column alone. A checked changelog asks for the same rows. Validation
+refuses a named relation the object does not declare, one that is not `via
+<column>`, and one with no kind column that names more than one subject type.
+Every specification that validated before emits as it did, and a bare `track
+owner` over a relation with no kind column is refused as before.
+
+`demesne_syntax::Object::track_owner` becomes an `Option` of the new
+`TrackOwner`, and `Object` gains `owner_changelog`, which answers the new
+`OwnerChangelog` and `OwnerKind`. `demesne_emit_sql::ObjectChangelogTrigger`'s
+`owner_id_col` and `owner_kind_col` become `owner`, an `Option` of the new
+`TrackedOwner`, whose kind is a `TrackedKind`. These change public fields' types,
+so this is a major release.
+
 ## v9.4.0
 
 A chain's ancestor judgment keeps the light first arms of a conjunction in its

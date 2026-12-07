@@ -12,7 +12,7 @@ use crate::vocab::to_runtime;
 use demesne_gocompat::{fmt_slice, quote};
 use demesne_syntax::{
     ArgSrc, DeclaredSource, Finding, Grant, GrantUse, Level, Marker, MarkerClosure, Object, Perm, PermNode, PermissionExport, PointCheck, ProbeAnswer,
-    Relation, Repr, Require, Spec, Subject, Term, ViaClosure, ViaComposition, ViaGrant, ViaMemberIn, ViaObject, Vocabulary,
+    Relation, Repr, Require, Spec, Subject, Term, TrackOwner, ViaClosure, ViaComposition, ViaGrant, ViaMemberIn, ViaObject, Vocabulary,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -807,16 +807,31 @@ fn check_grant_rel_count(o: &Object) -> Vec<Finding> {
 }
 
 fn check_track_changelog(o: &Object) -> Vec<Finding> {
-    if o.track_owner && o.owner_changelog_cols().is_none() {
-        return vec![Finding::at(
-            o.pos.line,
-            format!("object {} declares `track owner` but has no owner column (a `via <id> where <kind> = ...` relation)", quote(&o.name)),
-        )];
+    if let Some(track) = &o.track_owner
+        && o.owner_changelog().is_none()
+    {
+        return vec![Finding::at(o.pos.line, untracked_owner(o, track))];
     }
     if o.track_visibility && o.mode_changelog_col().is_none() {
         return vec![Finding::at(o.pos.line, format!("object {} declares `track visibility` but has no `mode <col>` term", quote(&o.name)))];
     }
     Vec::new()
+}
+
+fn untracked_owner(o: &Object, track: &TrackOwner) -> String {
+    let TrackOwner::Relation(name) = track else {
+        return format!("object {} declares `track owner` but has no owner column (a `via <id> where <kind> = ...` relation)", quote(&o.name));
+    };
+    let declared = format!("object {} declares `track owner via {name}`", quote(&o.name));
+    match o.relations.iter().find(|r| r.name == *name) {
+        None => format!("{declared}, but declares no relation {}", quote(name)),
+        Some(r) if !matches!(r.repr, Repr::Column(_)) => format!("{declared}, but relation {} is not a `via <column>` relation", quote(name)),
+        Some(r) => format!(
+            "{declared}, but relation {} names {} subject types and no kind column, so the changelog cannot say which an owner is: name one subject type, or add `where <kind> = ...`",
+            quote(name),
+            r.types.len()
+        ),
+    }
 }
 
 fn check_gates(s: &Spec, o: &Object, rels: &Rels) -> Vec<Finding> {

@@ -4,8 +4,8 @@ use crate::ast::{
     Extension, External, ExternalArg, FieldRule, FieldScopeEntry, FieldScopes, Gate, Grant, GrantAdmits, GrantScope, GrantUse, Guard, GuardOp, Implication,
     Level, Marker, MarkerClosure, Membership, Nearest, Object, Perm, PermNode, PermissionExport, PointCheck, Pos, Preset, Probe, ProbeAnswer, ProcEntry,
     Procedures, Projection, Quantifier, Relation, RelationKind, Repr, Require, RoleForm, RoleStore, SessionRel, SomeScope, Spec, Subject, Template, Term,
-    TermKind, Topology, UngovEntry, Ungoverned, ViaClosure, ViaColumn, ViaComposition, ViaConditions, ViaEdge, ViaGrant, ViaGroup, ViaMemberIn, ViaObject,
-    Vocabulary,
+    TermKind, Topology, TrackOwner, UngovEntry, Ungoverned, ViaClosure, ViaColumn, ViaComposition, ViaConditions, ViaEdge, ViaGrant, ViaGroup, ViaMemberIn,
+    ViaObject, Vocabulary,
 };
 use crate::lexer::{Tok, Token, is_plain_identifier, lex, lex_from};
 use demesne_gocompat::quote;
@@ -718,7 +718,9 @@ impl Parser {
         self.advance();
         let what = self.ident()?;
         match what.as_str() {
-            "owner" => o.track_owner = true,
+            "owner" => {
+                o.track_owner = Some(if self.accept_kw("via") { TrackOwner::Relation(self.ident()?) } else { TrackOwner::Discriminated });
+            }
             "visibility" => o.track_visibility = true,
             _ => {
                 return Err(self.err(format!("object {}: `track` expects `owner` or `visibility`, got {}", quote(&o.name), quote(&what))));
