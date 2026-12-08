@@ -120,3 +120,65 @@ fn diff_reads_a_checked_changelogs_constraint_triggers_and_reports_one_dropped()
     assert_eq!(found, [(DriftKind::Missing, "trigger doc_acl_changelog on demesne_clc_rows.doc_acl")], "{:#?}", d.findings);
     db.batch_execute(&format!("DROP SCHEMA {rows} CASCADE; DROP SCHEMA {auth} CASCADE;")).expect("drop the schemas");
 }
+
+const BY_SUBJECT: &str = "topology { level estate level space parent estate }\nsubject member { anchor space; reach self; identifies sub; roles none; binds owner }\nobject doc {\n  table docs\n  scoped estate > space\n  relation author: member via author_id\n  permission view = author @rls maps select\n  permission edit = author @rls maps update\n  track owner via author\n}\n";
+
+fn install_by_subject(db: &mut Client, rows: &str, auth: &str, checked: bool) {
+    let head = if checked { "changelog checked\n" } else { "" };
+    let s = demesne_syntax::parse(&format!("definers schema \"{auth}\"\ntables schema \"{rows}\"\n{head}{BY_SUBJECT}")).expect("the spec parses");
+    demesne_emit_sql::validate(&s).expect("the spec validates");
+    let changelog = demesne_emit_sql::Sql::new(&s).changelog_sql();
+    db.batch_execute(&format!(
+        "DROP SCHEMA IF EXISTS {rows} CASCADE; DROP SCHEMA IF EXISTS {auth} CASCADE; CREATE SCHEMA {rows}; CREATE SCHEMA {auth};
+         SET search_path = {rows};
+         CREATE TABLE docs (id text PRIMARY KEY, estate_id text, space_id text, author_id text);
+         INSERT INTO docs VALUES ('d1', 'e1', 's1', 'm1'), ('d2', 'e1', 's1', NULL);"
+    ))
+    .expect("fresh schemas and tables");
+    db.batch_execute(&changelog).unwrap_or_else(|e| panic!("apply: {e}\n{changelog}"));
+}
+
+#[test]
+#[ignore = "needs DEMESNE_PG_URL; run with -- --ignored"]
+fn an_owner_tracked_through_a_relation_with_no_kind_column_is_logged_as_its_subject_type() {
+    let url = std::env::var("DEMESNE_PG_URL").ok().filter(|v| !v.is_empty()).expect("set $DEMESNE_PG_URL to run the changelog checks against a live Postgres");
+    let mut db = Client::connect(&url, NoTls).expect("connect to $DEMESNE_PG_URL");
+    let (rows, auth) = ("demesne_cls_rows", "demesne_cls_auth");
+    install_by_subject(&mut db, rows, auth, false);
+    commit(&mut db, &["UPDATE docs SET author_id = 'm2' WHERE id = 'd1'", "UPDATE docs SET author_id = 'm3' WHERE id = 'd2'"]).expect("a new owner commits");
+    commit(&mut db, &["UPDATE docs SET space_id = 's2' WHERE id = 'd1'", "UPDATE docs SET author_id = 'm2' WHERE id = 'd1'"]).expect("no owner change commits");
+    let logged: Vec<(String, String, String, String)> = db
+        .query(&format!("SELECT resource_id, principal_kind, principal_id, op FROM {auth}._authz_changelog ORDER BY seq"), &[])
+        .expect("the changelog")
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    let row = |d: &str, m: &str, op: &str| (d.to_owned(), "member".to_owned(), m.to_owned(), op.to_owned());
+    assert_eq!(logged, [row("d1", "m1", "revoke"), row("d1", "m2", "grant"), row("d2", "m3", "grant")]);
+
+    let (rows, auth) = ("demesne_clsc_rows", "demesne_clsc_auth");
+    install_by_subject(&mut db, rows, auth, true);
+    let reown = "UPDATE docs SET author_id = 'm2' WHERE id = 'd1'";
+    let entry = |kind: &str, principal: &str, op: &str| {
+        format!(
+            "INSERT INTO {auth}._authz_changelog (rel, resource_id, principal_kind, principal_id, op) VALUES ('doc', 'd1', '{kind}', '{principal}', '{op}')"
+        )
+    };
+    let (revoked, granted) = (entry("member", "m1", "revoke"), entry("member", "m2", "grant"));
+    let other_kind = entry("", "m2", "grant");
+    let cases: Vec<(&str, Vec<&str>, bool)> = vec![
+        ("a new owner alone", vec![reown], false),
+        ("a new owner whose grant names no kind", vec![reown, &revoked, &other_kind], false),
+        ("a new owner with both halves", vec![reown, &revoked, &granted], true),
+    ];
+    for (what, statements, commits) in cases {
+        let got = commit(&mut db, &statements);
+        if let Err(e) = &got {
+            let detail = e.as_db_error().unwrap_or_else(|| panic!("{what}: {e}"));
+            assert_eq!((detail.code(), detail.constraint()), (&SqlState::CHECK_VIOLATION, Some("docs_changelog_written")), "{what}: {detail}");
+        }
+        assert_eq!(got.is_ok(), commits, "{what}: {got:?}");
+    }
+    db.batch_execute("RESET search_path; DROP SCHEMA demesne_cls_rows CASCADE; DROP SCHEMA demesne_cls_auth CASCADE; DROP SCHEMA demesne_clsc_rows CASCADE; DROP SCHEMA demesne_clsc_auth CASCADE;")
+        .expect("drop the schemas");
+}

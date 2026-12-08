@@ -1,7 +1,7 @@
 use crate::{Execute, Sql};
 use demesne_model::SpecExt;
 use demesne_runtime::quote_literal;
-use demesne_syntax::{Changelog, Repr};
+use demesne_syntax::{Changelog, OwnerKind, Repr};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -121,6 +121,41 @@ $$;",
     }
 }
 
+/// Where the principal kind an owner's changelog row carries comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackedKind {
+    /// A column of the row.
+    Column(String),
+    /// A subject type, written as a literal.
+    Subject(String),
+}
+
+/// The owner a changelog trigger records: the column of its id and where its kind comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedOwner {
+    /// The column that holds the owner's id.
+    pub id_col: String,
+    /// Where the owner's principal kind comes from.
+    pub kind: TrackedKind,
+}
+
+impl TrackedOwner {
+    fn kind_of(&self, row: &str) -> String {
+        match &self.kind {
+            TrackedKind::Column(col) => format!("COALESCE({row}.{col}, '')"),
+            TrackedKind::Subject(subject) => quote_literal(subject),
+        }
+    }
+
+    fn changed(&self) -> String {
+        let id = &self.id_col;
+        match &self.kind {
+            TrackedKind::Column(kind) => format!("(OLD.{id} IS DISTINCT FROM NEW.{id}) OR (OLD.{kind} IS DISTINCT FROM NEW.{kind})"),
+            TrackedKind::Subject(_) => format!("OLD.{id} IS DISTINCT FROM NEW.{id}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectChangelogTrigger {
     pub schema: String,
@@ -129,8 +164,7 @@ pub struct ObjectChangelogTrigger {
     pub table: String,
     pub rel: String,
     pub pk: String,
-    pub owner_id_col: String,
-    pub owner_kind_col: String,
+    pub owner: Option<TrackedOwner>,
     pub mode_col: String,
     pub checked: bool,
 }
@@ -142,9 +176,11 @@ impl ObjectChangelogTrigger {
 
     fn tracked_cols(&self) -> Vec<String> {
         let mut cols = Vec::new();
-        if !self.owner_id_col.is_empty() {
-            cols.push(self.owner_id_col.clone());
-            cols.push(self.owner_kind_col.clone());
+        if let Some(owner) = &self.owner {
+            cols.push(owner.id_col.clone());
+            if let TrackedKind::Column(kind) = &owner.kind {
+                cols.push(kind.clone());
+            }
         }
         if !self.mode_col.is_empty() {
             cols.push(self.mode_col.clone());
@@ -158,13 +194,12 @@ impl ObjectChangelogTrigger {
         let check =
             |indent: &str, kind: &str, principal: &str, op: &str| written_check(&self.changelog, &self.table, indent, [&rel, &resource, kind, principal, op]);
         let mut body = String::new();
-        if !self.owner_id_col.is_empty() {
-            let (id, kind) = (&self.owner_id_col, &self.owner_kind_col);
-            writeln!(body, "  IF (OLD.{id} IS DISTINCT FROM NEW.{id}) OR (OLD.{kind} IS DISTINCT FROM NEW.{kind}) THEN")
-                .expect("fmt::Write for String never fails");
+        if let Some(owner) = &self.owner {
+            let id = &owner.id_col;
+            writeln!(body, "  IF {} THEN", owner.changed()).expect("fmt::Write for String never fails");
             for (row, op) in [("OLD", "'revoke'"), ("NEW", "'grant'")] {
                 writeln!(body, "    IF {row}.{id} IS NOT NULL THEN").expect("fmt::Write for String never fails");
-                body.push_str(&check("      ", &format!("COALESCE({row}.{kind}, '')"), &format!("{row}.{id}"), op));
+                body.push_str(&check("      ", &owner.kind_of(row), &format!("{row}.{id}"), op));
                 body.push_str("    END IF;\n");
             }
             body.push_str("  END IF;\n");
@@ -186,22 +221,22 @@ impl ObjectChangelogTrigger {
         let cols = "(rel, resource_id, principal_kind, principal_id, op)";
         let (cl, rel, pk, ch) = (&self.changelog, quote_literal(&self.rel), &self.pk, quote_literal(CHANGELOG_CHANNEL));
         let mut body = String::new();
-        if !self.owner_id_col.is_empty() {
-            let (id, kind) = (&self.owner_id_col, &self.owner_kind_col);
-            writeln!(body, "  IF (OLD.{id} IS DISTINCT FROM NEW.{id}) OR (OLD.{kind} IS DISTINCT FROM NEW.{kind}) THEN")
-                .expect("fmt::Write for String never fails");
+        if let Some(owner) = &self.owner {
+            let id = &owner.id_col;
+            let (was, now) = (owner.kind_of("OLD"), owner.kind_of("NEW"));
+            writeln!(body, "  IF {} THEN", owner.changed()).expect("fmt::Write for String never fails");
             writeln!(body, "    IF OLD.{id} IS NOT NULL THEN").expect("fmt::Write for String never fails");
             writeln!(body, "      INSERT INTO {cl} {cols}").expect("fmt::Write for String never fails");
-            writeln!(body, "        VALUES ({rel}, NEW.{pk}, COALESCE(OLD.{kind}, ''), OLD.{id}, 'revoke');").expect("fmt::Write for String never fails");
+            writeln!(body, "        VALUES ({rel}, NEW.{pk}, {was}, OLD.{id}, 'revoke');").expect("fmt::Write for String never fails");
             writeln!(body,
-                "      PERFORM pg_notify({ch}, json_build_object('rel', {rel}, 'resource_id', NEW.{pk}, 'principal_kind', COALESCE(OLD.{kind}, ''), 'principal_id', OLD.{id}, 'op', 'revoke')::text);"
+                "      PERFORM pg_notify({ch}, json_build_object('rel', {rel}, 'resource_id', NEW.{pk}, 'principal_kind', {was}, 'principal_id', OLD.{id}, 'op', 'revoke')::text);"
             ).expect("fmt::Write for String never fails");
             body.push_str("    END IF;\n");
             writeln!(body, "    IF NEW.{id} IS NOT NULL THEN").expect("fmt::Write for String never fails");
             writeln!(body, "      INSERT INTO {cl} {cols}").expect("fmt::Write for String never fails");
-            writeln!(body, "        VALUES ({rel}, NEW.{pk}, COALESCE(NEW.{kind}, ''), NEW.{id}, 'grant');").expect("fmt::Write for String never fails");
+            writeln!(body, "        VALUES ({rel}, NEW.{pk}, {now}, NEW.{id}, 'grant');").expect("fmt::Write for String never fails");
             writeln!(body,
-                "      PERFORM pg_notify({ch}, json_build_object('rel', {rel}, 'resource_id', NEW.{pk}, 'principal_kind', COALESCE(NEW.{kind}, ''), 'principal_id', NEW.{id}, 'op', 'grant')::text);"
+                "      PERFORM pg_notify({ch}, json_build_object('rel', {rel}, 'resource_id', NEW.{pk}, 'principal_kind', {now}, 'principal_id', NEW.{id}, 'op', 'grant')::text);"
             ).expect("fmt::Write for String never fails");
             body.push_str("    END IF;\n");
             body.push_str("  END IF;\n");
@@ -292,7 +327,7 @@ impl Sql<'_> {
     pub fn emit_object_changelog_triggers(&self) -> Vec<ObjectChangelogTrigger> {
         let mut out = Vec::new();
         for obj in &self.s.objects {
-            if !obj.track_owner && !obj.track_visibility {
+            if obj.track_owner.is_none() && !obj.track_visibility {
                 continue;
             }
             let mut t = ObjectChangelogTrigger {
@@ -305,12 +340,13 @@ impl Sql<'_> {
                 checked: self.changelog_checked(),
                 ..Default::default()
             };
-            if obj.track_owner
-                && let Some((id, kind)) = obj.owner_changelog_cols()
-            {
-                t.owner_id_col = id.into();
-                t.owner_kind_col = kind.into();
-            }
+            t.owner = obj.owner_changelog().map(|owner| TrackedOwner {
+                id_col: owner.id.into(),
+                kind: match owner.kind {
+                    OwnerKind::Column(col) => TrackedKind::Column(col.into()),
+                    OwnerKind::Subject(subject) => TrackedKind::Subject(subject.into()),
+                },
+            });
             if obj.track_visibility
                 && let Some(m) = obj.mode_changelog_col()
             {

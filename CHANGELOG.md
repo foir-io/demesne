@@ -1,5 +1,40 @@
 # Changelog
 
+## v10.0.0
+
+`track owner via <relation>` records an owner through the relation it names. A
+bare `track owner` reads the object's first relation `via <id> where <kind> =
+"<value>"`, so an object whose owner column has no kind column beside it could
+not track its owner at all. A named relation with a kind column is recorded as
+the bare form records it. A relation `via <column>` with no kind column names one
+subject type, and the changelog writes that type, as a quoted literal, as the
+principal kind of the `revoke` and the `grant` a change logs; the trigger fires
+on the owner column alone. A checked changelog asks for the same rows. Validation
+refuses a named relation the object does not declare, one that is not `via
+<column>`, and one with no kind column that names more than one subject type.
+Every specification that validated before emits as it did, and a bare `track
+owner` over a relation with no kind column is refused as before.
+
+Two public fields change type, so this is a major release. Rust code that builds
+the syntax tree or a changelog trigger itself, or reads either field, must
+change with them; code that only parses a specification and emits from it does
+not.
+
+- `demesne_syntax::Object::track_owner` was a `bool` and is now an
+  `Option<TrackOwner>`. Write `Some(TrackOwner::Discriminated)` where it was
+  `true`, and `None` where it was `false`. `TrackOwner::Relation(name)` is the
+  new `track owner via <relation>`.
+- `demesne_emit_sql::ObjectChangelogTrigger`'s two `String` fields
+  `owner_id_col` and `owner_kind_col` are gone, replaced by `owner`, an
+  `Option<TrackedOwner>`. Write `Some(TrackedOwner { id_col, kind:
+  TrackedKind::Column(kind_col) })` where both were set, and `None` where they
+  were empty. `TrackedKind::Subject(subject)` writes the subject type as a
+  literal.
+
+`Object` also gains `owner_changelog`, which answers the new `OwnerChangelog` and
+`OwnerKind`: the owner column `track owner` records and where its kind comes
+from.
+
 ## v9.4.0
 
 A chain's ancestor judgment keeps the light first arms of a conjunction in its

@@ -106,6 +106,33 @@ pub enum Changelog {
     Checked,
 }
 
+/// Which relation `track owner` records a row's owner through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackOwner {
+    /// `track owner`: the object's first relation `via <id> where <kind> = "<value>"`.
+    Discriminated,
+    /// `track owner via <relation>`: the named `via <column>` relation.
+    Relation(String),
+}
+
+/// The principal kind the access changelog writes beside an owner's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerKind<'a> {
+    /// The row's own kind column, from a relation `via <id> where <kind> = "<value>"`.
+    Column(&'a str),
+    /// The one subject type a relation `via <column>` with no kind column names.
+    Subject(&'a str),
+}
+
+/// The owner column `track owner` records and the principal kind written beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnerChangelog<'a> {
+    /// The column that holds the owner's id.
+    pub id: &'a str,
+    /// Where the owner's principal kind comes from.
+    pub kind: OwnerKind<'a>,
+}
+
 /// A `closure` declaration: a transitive-closure table, its edge, and how it is maintained.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Closure {
@@ -453,7 +480,8 @@ pub struct Object {
     pub fields: Vec<FieldRule>,
     pub use_template: Option<String>,
     pub omit: Vec<String>,
-    pub track_owner: bool,
+    /// `track owner`: the owner the access changelog records, if any.
+    pub track_owner: Option<TrackOwner>,
     pub track_visibility: bool,
     pub pos: Pos,
 }
@@ -523,6 +551,30 @@ impl Object {
             Repr::Column(vc) => vc.discrim_col.as_deref().map(|d| (vc.column.as_str(), d)),
             _ => None,
         })
+    }
+
+    /// Returns what `track owner` records: the owner column of the relation it names, or of the first relation
+    /// `via <id> where <kind> = "<value>"` when it names none, and where the principal kind comes from. The kind is
+    /// the relation's kind column where it has one, else its subject type, which it then names alone.
+    ///
+    /// `None` when the object tracks no owner, or the relation it names cannot say an owner's kind.
+    #[must_use]
+    pub fn owner_changelog(&self) -> Option<OwnerChangelog<'_>> {
+        match self.track_owner.as_ref()? {
+            TrackOwner::Discriminated => self.owner_changelog_cols().map(|(id, kind)| OwnerChangelog { id, kind: OwnerKind::Column(kind) }),
+            TrackOwner::Relation(name) => {
+                let relation = self.relations.iter().find(|r| &r.name == name)?;
+                let Repr::Column(vc) = &relation.repr else {
+                    return None;
+                };
+                let kind = match (vc.discrim_col.as_deref(), relation.types.as_slice()) {
+                    (Some(col), _) => OwnerKind::Column(col),
+                    (None, [subject]) => OwnerKind::Subject(subject),
+                    (None, _) => return None,
+                };
+                Some(OwnerChangelog { id: &vc.column, kind })
+            }
+        }
     }
 
     /// Returns the column `track visibility` records: that of the first `mode` term at the top of a permission, else

@@ -138,7 +138,7 @@ fn object(ob: &Object) -> Value {
         ("Fields", list(&ob.fields, field_rule)),
         ("Use", o(ob.use_template.as_deref())),
         ("Omit", strs(&ob.omit)),
-        ("TrackOwner", b(ob.track_owner)),
+        ("TrackOwner", b(ob.track_owner.is_some())),
         ("TrackVisibility", b(ob.track_visibility)),
         ("Pos", pos(ob.pos)),
     ])

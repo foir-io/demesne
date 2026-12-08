@@ -23,7 +23,7 @@ mod undecided;
 mod write_reach;
 
 pub use asynch::AsyncIndex;
-pub use changelog::{CHANGELOG_CHANNEL, ChangelogTrigger, ObjectChangelogTrigger};
+pub use changelog::{CHANGELOG_CHANNEL, ChangelogTrigger, ObjectChangelogTrigger, TrackedKind, TrackedOwner};
 pub use closure::{ClosureTrigger, DeclaredMaintenance, GroupTrigger, MaterializedFlat};
 pub use error::{Error, ManifestError};
 pub use files::{file_migration, file_sql, validate_files, validate_files_warnings, validate_files_warnings_carrying};
