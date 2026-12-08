@@ -1,6 +1,6 @@
 # Changelog
 
-## v9.5.0
+## v10.0.0
 
 `track owner via <relation>` records an owner through the relation it names. A
 bare `track owner` reads the object's first relation `via <id> where <kind> =
@@ -15,9 +15,10 @@ refuses a named relation the object does not declare, one that is not `via
 Every specification that validated before emits as it did, and a bare `track
 owner` over a relation with no kind column is refused as before.
 
-Two public fields change type. Rust code that builds the syntax tree or a
-changelog trigger itself, or reads either field, must change with them; code that
-only parses a specification and emits from it does not.
+Two public fields change type, so this is a major release. Rust code that builds
+the syntax tree or a changelog trigger itself, or reads either field, must
+change with them; code that only parses a specification and emits from it does
+not.
 
 - `demesne_syntax::Object::track_owner` was a `bool` and is now an
   `Option<TrackOwner>`. Write `Some(TrackOwner::Discriminated)` where it was
