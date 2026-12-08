@@ -1,6 +1,6 @@
 # Changelog
 
-## v10.0.0
+## v9.5.0
 
 `track owner via <relation>` records an owner through the relation it names. A
 bare `track owner` reads the object's first relation `via <id> where <kind> =
@@ -15,12 +15,24 @@ refuses a named relation the object does not declare, one that is not `via
 Every specification that validated before emits as it did, and a bare `track
 owner` over a relation with no kind column is refused as before.
 
-`demesne_syntax::Object::track_owner` becomes an `Option` of the new
-`TrackOwner`, and `Object` gains `owner_changelog`, which answers the new
-`OwnerChangelog` and `OwnerKind`. `demesne_emit_sql::ObjectChangelogTrigger`'s
-`owner_id_col` and `owner_kind_col` become `owner`, an `Option` of the new
-`TrackedOwner`, whose kind is a `TrackedKind`. These change public fields' types,
-so this is a major release.
+Two public fields change type. Rust code that builds the syntax tree or a
+changelog trigger itself, or reads either field, must change with them; code that
+only parses a specification and emits from it does not.
+
+- `demesne_syntax::Object::track_owner` was a `bool` and is now an
+  `Option<TrackOwner>`. Write `Some(TrackOwner::Discriminated)` where it was
+  `true`, and `None` where it was `false`. `TrackOwner::Relation(name)` is the
+  new `track owner via <relation>`.
+- `demesne_emit_sql::ObjectChangelogTrigger`'s two `String` fields
+  `owner_id_col` and `owner_kind_col` are gone, replaced by `owner`, an
+  `Option<TrackedOwner>`. Write `Some(TrackedOwner { id_col, kind:
+  TrackedKind::Column(kind_col) })` where both were set, and `None` where they
+  were empty. `TrackedKind::Subject(subject)` writes the subject type as a
+  literal.
+
+`Object` also gains `owner_changelog`, which answers the new `OwnerChangelog` and
+`OwnerKind`: the owner column `track owner` records and where its kind comes
+from.
 
 ## v9.4.0
 
