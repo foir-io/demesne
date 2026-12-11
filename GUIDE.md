@@ -1673,8 +1673,11 @@ Inside the nesting the two agree and the answer is exact. Size `nested` to the
 rules you accept, and refuse a rule that needs more.
 
 **A chain the read rule does not name.** An ancestor is judged by its own rule,
-with the compositions in it cut: the chain's own, because the closure holds a
-route on through the ancestor, and the others as a bound would. A write or
+with the compositions in it cut: the chain's own where it widens the rule,
+because the closure holds a route on through the ancestor, and every other
+composition term as a bound would, false in the lower bound and true in the
+upper, the reverse under a `not`. An exception through one composition thus
+bars a caller whom the row it reaches may admit through another. A write or
 delete chain, a composition with a `path` that the permission mapping select
 does not name, follows the read rule's chains instead, the compositions with a
 `path` that the read rule does name, one call each at the ancestor, with the

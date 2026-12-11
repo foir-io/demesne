@@ -1,5 +1,19 @@
 # Changelog
 
+## v10.1.0
+
+An exception through one composition bars a caller whom the row it reaches may
+admit through another. The upper bound a `not` or a `none` asks of a
+composition judged each row it reaches by that row's own rule with every
+composition in it taken as false, so a rule `(owner + lent) and not
+(@row(kind, "gate") and follow)` admitted a caller at a gate whose followed row
+admits the caller only through `lent`: the bound fell below the rule. A reached
+row now has only the chain's own composition cut where it widens, since the
+table holds the route on, and every other composition term cut as a bound
+would, true in the upper bound. Such a gate now bars every caller its followed
+rows may admit through `lent`, whether or not they do. The lower bound, and
+every rule whose reached rows name one composition, emit as before.
+
 ## v10.0.0
 
 `track owner via <relation>` records an owner through the relation it names. A
