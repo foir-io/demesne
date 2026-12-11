@@ -246,7 +246,8 @@ fn an_upper_bound_counts_what_cannot_be_decided_and_what_lies_deeper_than_the_ne
     );
     assert!(own.ends_with(" IS NOT FALSE)"), "{own}");
     assert!(above.ends_with(" AS demesne_hop)))) IS FALSE)"), "{above}");
-    lacks(own, &["demesne_slot.kind = 'tree'", "demesne_hop"]);
+    holds(own, &["OR (demesne_slot.kind = 'tree')) IS FALSE)"]);
+    lacks(own, &["demesne_hop"]);
 }
 
 #[test]

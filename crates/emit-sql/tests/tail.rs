@@ -123,9 +123,14 @@ fn compositions_judging_the_same_branches_share_one_tail_and_each_bound_has_its_
     let view = SOME.replacen("and over)))", "and over)) and none s in setting rule_slots where role = \"except\" (@slot(kind, \"tree\") and over))", 1);
     let defs = definers(&spec("doc", 0, &format!("owner + {view}")));
     let names: Vec<&str> = rests(&defs).iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["doc_view_rest", "doc_view_upper_rest"], "one tail for each bound");
+    assert_eq!(
+        names,
+        ["doc_view_rest", "doc_view_upper_rest_2"],
+        "one tail for the lower bound, which both compositions share, and one for over's upper bound, where each composition cuts the \
+         other as a bound would, so it is not the tail a judgment of under's would share"
+    );
     for (composition, tail) in
-        [("doc_composition_under", "doc_view_rest("), ("doc_composition_over", "doc_view_rest("), ("doc_composition_over_upper", "doc_view_upper_rest(")]
+        [("doc_composition_under", "doc_view_rest("), ("doc_composition_over", "doc_view_rest("), ("doc_composition_over_upper", "doc_view_upper_rest_2(")]
     {
         assert!(read_judgment(get(&defs, composition)).contains(tail), "{composition} calls {tail}");
     }

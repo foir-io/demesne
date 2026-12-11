@@ -400,6 +400,49 @@ the branch would admit every caller. `@claim("<key>", null)` and
 the same reason. To contain a whole object by the exact rule, scope it
 `<level> exact` instead.
 
+#### A composition in a `require`
+
+A `require` may name a composition relation: at the top, under `and` and
+`not`, and inside `some`, `every` and `none` brackets. The term asks what it asks
+in a permission, whether some row the composition's table names for this row
+admits the caller. Each such row is judged by its own rule for the operation,
+its requirement included, with the compositions in it cut as "A chain the read
+rule does not name" says.
+
+```demesne
+object doc {
+  table docs
+  scoped estate
+  relation owner:  member via owner_id
+  relation shared: member via shared_id
+  relation follow: member via composition doc_follows(child_id, parent_id)
+  permission view = owner + shared @rls maps select
+  require view    = owner + follow
+}
+```
+
+A row is read by its owner, and by a caller it is shared with whom some row it
+follows admits.
+
+**The table is the route, not the chain.** The requirement is met by whoever
+any row the table names admits. Take x, which follows y, which follows z, with
+all three routes in the table: x to y, y to z and x to z. A caller x is shared
+with, who owns z, reads x through z, though y does not admit them: y and z are
+each a row of x's, each judged by its own rule, and the chain x, y, z is not
+asked as a chain. Without the route x to z, the same caller does not read x: y
+is judged with its own `follow` cut, since the table would hold any route on
+from y that x is meant to have. In a permission that names the composition the
+two readings agree, as a caller z admits is admitted at y by y's own arm; a
+requirement makes them differ wherever the permission does not name it. demesne
+does not write a composition's table. The application writes every route it
+means, x to z included, or keeps the table closed with a trigger of its own.
+
+A route from a row to itself, or two rows that name each other, admit no one
+the rows' other arms don't: each row reached is judged once, by its cut rule.
+A composition over the object's own table whose two columns are the same
+column, `docs(id, id)`, is refused: it reaches only the row itself, and a
+requirement asks a composition of another row.
+
 #### `require` does not replace a trigger
 
 **`BYPASSRLS` skips policies. It does not skip triggers.** If any lane in your
@@ -1673,8 +1716,11 @@ Inside the nesting the two agree and the answer is exact. Size `nested` to the
 rules you accept, and refuse a rule that needs more.
 
 **A chain the read rule does not name.** An ancestor is judged by its own rule,
-with the compositions in it cut: the chain's own, because the closure holds a
-route on through the ancestor, and the others as a bound would. A write or
+with the compositions in it cut: the chain's own where it widens the rule,
+because the closure holds a route on through the ancestor, and every other
+composition term as a bound would, false in the lower bound and true in the
+upper, the reverse under a `not`. An exception through one composition thus
+bars a caller whom the row it reaches may admit through another. A write or
 delete chain, a composition with a `path` that the permission mapping select
 does not name, follows the read rule's chains instead, the compositions with a
 `path` that the read rule does name, one call each at the ancestor, with the

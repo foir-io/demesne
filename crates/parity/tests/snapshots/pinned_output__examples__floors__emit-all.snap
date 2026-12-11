@@ -1,0 +1,176 @@
+---
+source: crates/parity/tests/pinned_output.rs
+expression: "record(&repo, &spec, args)"
+---
+exit: 0
+--- stdout ---
+CREATE OR REPLACE FUNCTION auth.doc_composition_follow(p_doc_id text, p_access text, p_statement text)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+SET plan_cache_mode = force_generic_plan
+AS $$
+#variable_conflict use_column
+DECLARE
+  demesne_head text;
+  demesne_dir text;
+  demesne_at integer := 0;
+  demesne_next text;
+  demesne_on boolean := false;
+  demesne_slot_name text;
+  demesne_slot text := '';
+  demesne_set text;
+  demesne_entry text;
+  demesne_found integer;
+  demesne_ok boolean;
+  demesne_route record;
+BEGIN
+  IF p_doc_id IS NULL OR p_access IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF p_statement IS NOT NULL THEN
+    demesne_dir := coalesce(current_setting('demesne.auth.doc_composition_follow.memo', true), '');
+    demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
+    IF (CASE
+      WHEN demesne_at > 0 THEN substr(demesne_dir, demesne_at - 1, 1) <> '-'
+      WHEN strpos(coalesce(current_setting('demesne.auth.doc_composition_follow.memo_once', true), ''), chr(2) || p_statement || chr(3)) > 0 THEN true
+      ELSE length(set_config('demesne.auth.doc_composition_follow.memo_once', left(chr(2) || p_statement || chr(3) || coalesce(current_setting('demesne.auth.doc_composition_follow.memo_once', true), ''), 512), true)) < 0
+    END) THEN
+      demesne_head := statement_timestamp()::text;
+      IF current_setting('demesne.auth.doc_composition_follow.memo_head', true) IS DISTINCT FROM demesne_head OR current_setting('demesne.auth.doc_composition_follow.memo_head_0', true) IS DISTINCT FROM coalesce(current_setting('request.jwt.claims', true), '') OR left(demesne_dir, 1) <> chr(4) THEN
+        demesne_dir := chr(4) || '0';
+        demesne_at := 0;
+        demesne_set := set_config('demesne.auth.doc_composition_follow.memo_head', demesne_head, true);
+        demesne_set := set_config('demesne.auth.doc_composition_follow.memo_head_0', coalesce(current_setting('request.jwt.claims', true), ''), true);
+      END IF;
+      IF demesne_at = 0 THEN
+        demesne_next := substr(demesne_dir, 2, 1);
+        demesne_at := strpos(demesne_dir, chr(5) || demesne_next);
+        IF demesne_at > 0 THEN
+          demesne_dir := left(demesne_dir, demesne_at - 1) || substr(demesne_dir, demesne_at + strpos(substr(demesne_dir, demesne_at), chr(3)));
+        END IF;
+        demesne_dir := overlay(demesne_dir PLACING ((demesne_next::integer + 1) % 8)::text FROM 2 FOR 1) || chr(5) || demesne_next || '+' || chr(2) || p_statement || chr(3);
+        demesne_set := set_config('demesne.auth.doc_composition_follow.memo', demesne_dir, true);
+        demesne_set := set_config('demesne.auth.doc_composition_follow.memo_' || demesne_next, '', true);
+        demesne_at := strpos(demesne_dir, chr(2) || p_statement || chr(3));
+      END IF;
+      demesne_on := true;
+      demesne_slot_name := 'demesne.auth.doc_composition_follow.memo_' || substr(demesne_dir, demesne_at - 2, 1);
+      demesne_slot := coalesce(current_setting(demesne_slot_name, true), '');
+    END IF;
+  END IF;
+  IF p_access = 'read' THEN
+    FOR demesne_route IN SELECT e.parent_id AS demesne_ancestor FROM doc_follows e WHERE e.child_id = p_doc_id LOOP
+      demesne_found := 0;
+      IF demesne_on THEN
+        demesne_entry := chr(4) || 'read' || chr(5) || coalesce(encode(convert_to(demesne_route.demesne_ancestor::text, 'UTF8'), 'hex'), 'n') || chr(6);
+        demesne_found := strpos(demesne_slot, demesne_entry);
+      END IF;
+      IF demesne_found > 0 THEN
+        demesne_ok := substr(demesne_slot, demesne_found + length(demesne_entry), 1) = 't';
+        IF left(demesne_slot, 1) <> 'h' THEN
+          demesne_slot := 'h' || demesne_slot;
+          demesne_slot := set_config(demesne_slot_name, demesne_slot, true);
+        END IF;
+      ELSE
+        demesne_ok := EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_route.demesne_ancestor AND (((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub')))) AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))));
+        IF demesne_on THEN
+          IF length(demesne_slot) - length(replace(demesne_slot, chr(4), '')) < 64 THEN
+            demesne_slot := demesne_slot || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
+            demesne_slot := set_config(demesne_slot_name, demesne_slot, true);
+          ELSIF left(demesne_slot, 1) <> 'h' THEN
+            demesne_on := false;
+            demesne_dir := overlay(demesne_dir PLACING '-' FROM demesne_at - 1 FOR 1);
+            demesne_dir := set_config('demesne.auth.doc_composition_follow.memo', demesne_dir, true);
+            demesne_slot := set_config(demesne_slot_name, '', true);
+          END IF;
+        END IF;
+      END IF;
+      IF demesne_ok THEN
+        RETURN true;
+      END IF;
+    END LOOP;
+    RETURN false;
+  END IF;
+  IF p_access = 'write' THEN
+    FOR demesne_route IN SELECT e.parent_id AS demesne_ancestor FROM doc_follows e WHERE e.child_id = p_doc_id LOOP
+      demesne_found := 0;
+      IF demesne_on THEN
+        demesne_entry := chr(4) || 'write' || chr(5) || coalesce(encode(convert_to(demesne_route.demesne_ancestor::text, 'UTF8'), 'hex'), 'n') || chr(6);
+        demesne_found := strpos(demesne_slot, demesne_entry);
+      END IF;
+      IF demesne_found > 0 THEN
+        demesne_ok := substr(demesne_slot, demesne_found + length(demesne_entry), 1) = 't';
+        IF left(demesne_slot, 1) <> 'h' THEN
+          demesne_slot := 'h' || demesne_slot;
+          demesne_slot := set_config(demesne_slot_name, demesne_slot, true);
+        END IF;
+      ELSE
+        demesne_ok := EXISTS (SELECT 1 FROM docs WHERE docs.id = demesne_route.demesne_ancestor AND (((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub')))) AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))));
+        IF demesne_on THEN
+          IF length(demesne_slot) - length(replace(demesne_slot, chr(4), '')) < 64 THEN
+            demesne_slot := demesne_slot || demesne_entry || CASE WHEN demesne_ok THEN 't' ELSE 'f' END;
+            demesne_slot := set_config(demesne_slot_name, demesne_slot, true);
+          ELSIF left(demesne_slot, 1) <> 'h' THEN
+            demesne_on := false;
+            demesne_dir := overlay(demesne_dir PLACING '-' FROM demesne_at - 1 FOR 1);
+            demesne_dir := set_config('demesne.auth.doc_composition_follow.memo', demesne_dir, true);
+            demesne_slot := set_config(demesne_slot_name, '', true);
+          END IF;
+        END IF;
+      END IF;
+      IF demesne_ok THEN
+        RETURN true;
+      END IF;
+    END LOOP;
+    RETURN false;
+  END IF;
+  RETURN false;
+END
+$$;
+GRANT EXECUTE ON FUNCTION auth.doc_composition_follow(text, text, text) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION auth.doc_composition_follow(p_doc_id text, p_access text)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+STRICT
+SECURITY DEFINER
+SET search_path = public, pg_temp
+SET plan_cache_mode = force_generic_plan
+AS $$
+#variable_conflict use_column
+BEGIN
+  RETURN auth.doc_composition_follow(p_doc_id, p_access, NULL);
+END
+$$;
+GRANT EXECUTE ON FUNCTION auth.doc_composition_follow(text, text) TO PUBLIC;
+
+
+ALTER TABLE public.docs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.docs FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS docs_select ON public.docs;
+CREATE POLICY docs_select ON public.docs FOR SELECT TO authenticated
+    USING ((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))));
+
+DROP POLICY IF EXISTS docs_select_require ON public.docs;
+CREATE POLICY docs_select_require ON public.docs AS RESTRICTIVE FOR SELECT TO authenticated
+    USING (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR auth.doc_composition_follow(docs.id, 'read', (SELECT gen_random_uuid()::text)));
+
+DROP POLICY IF EXISTS docs_update ON public.docs;
+CREATE POLICY docs_update ON public.docs FOR UPDATE TO authenticated
+    USING ((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))))
+    WITH CHECK ((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))));
+
+DROP POLICY IF EXISTS docs_update_require ON public.docs;
+CREATE POLICY docs_update_require ON public.docs AS RESTRICTIVE FOR UPDATE TO authenticated
+    USING (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR auth.doc_composition_follow(docs.id, 'write', (SELECT gen_random_uuid()::text)))
+    WITH CHECK (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR auth.doc_composition_follow(docs.id, 'write', (SELECT gen_random_uuid()::text)));
+
+
+--- stderr ---
+
+--- end ---

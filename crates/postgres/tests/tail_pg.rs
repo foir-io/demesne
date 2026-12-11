@@ -294,7 +294,12 @@ fn a_tail_runs_only_inside_the_judgment_that_calls_it_and_tells_a_direct_caller_
         .iter()
         .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
         .collect();
-    assert_eq!(tails.len(), 3, "a tail for each distinct judgment: {tails:#?}");
+    assert_eq!(
+        tails.len(),
+        4,
+        "a tail for each distinct judgment, two of them upper bounds, since each composition's upper judgment cuts the others as a bound \
+         would: {tails:#?}"
+    );
     for (name, definer, strict, volatility, acl) in &tails {
         assert!(!definer && !strict && volatility == "s", "{name} runs as its caller, answers NULL where its branches do, and is STABLE");
         let grantees: Vec<&str> = acl.trim_matches(['{', '}']).split(',').filter_map(|entry| entry.split_once('=').map(|(who, _)| who)).collect();

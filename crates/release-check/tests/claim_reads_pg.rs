@@ -566,6 +566,8 @@ fn root() -> PathBuf {
 
 const SPECS_V1_1_0_CANNOT_PARSE: [&str; 3] = ["examples/chains.demesne", "examples/changelog.demesne", "examples/tree.demesne"];
 
+const SPECS_V1_1_0_REFUSES: [&str; 1] = ["examples/floors.demesne"];
+
 const SPECS_WHERE_TERMS_NOW_BIND_A_GRANTS_REACH: [&str; 8] = [
     "testdata/corpus/fixtures/1f18a238f968d83f.demesne",
     "testdata/corpus/fixtures/26584f0e4c9ae6a1.demesne",
@@ -610,7 +612,7 @@ fn a_point_check_counts_as_narrowed_only_where_it_answers_true_nowhere_it_did_no
 }
 
 fn specs() -> Vec<(String, String)> {
-    every_spec().into_iter().filter(|(name, _)| !SPECS_V1_1_0_CANNOT_PARSE.contains(&name.as_str())).collect()
+    every_spec().into_iter().filter(|(name, _)| !SPECS_V1_1_0_CANNOT_PARSE.contains(&name.as_str()) && !SPECS_V1_1_0_REFUSES.contains(&name.as_str())).collect()
 }
 
 fn every_spec() -> Vec<(String, String)> {
@@ -1433,6 +1435,12 @@ fn a_spec_left_out_of_the_comparison_is_one_only_this_release_reads() {
         let (_, src) = all.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} is not in the corpus"));
         assert!(ddl_now(src).is_some(), "{name}: this release emits it");
         assert!(demesne_syntax_v1_1::parse(src).is_err(), "{name}: v1.1.0 parses it, so it belongs in the comparison");
+    }
+    for name in SPECS_V1_1_0_REFUSES {
+        let (_, src) = all.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} is not in the corpus"));
+        assert!(ddl_now(src).is_some(), "{name}: this release emits it");
+        assert!(demesne_syntax_v1_1::parse(src).is_ok(), "{name}: v1.1.0 cannot parse it, so it belongs among those it cannot parse");
+        assert!(ddl_before(src).is_none(), "{name}: v1.1.0 emits it, so it belongs in the comparison");
     }
 }
 

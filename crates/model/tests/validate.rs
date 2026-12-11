@@ -286,6 +286,34 @@ fn rules_on_requirements_and_admit_arms() {
     ]);
 }
 
+fn with_compositions(require: &str) -> Vec<String> {
+    with(|b| {
+        b.replace(
+            "  permission view = owner + grantee:read @rls maps select\n",
+            &format!(
+                "  relation lent: member via composition doc_lends(child_id, parent_id)\n  relation itself: member via composition docs(id, id)\n  permission view = owner + grantee:read @rls maps select\n  require view = {require}\n"
+            ),
+        )
+    })
+}
+
+#[test]
+fn rules_on_compositions_in_requirements() {
+    let refused = "names composition relation";
+    check(vec![
+        ("a composition beside an owner", with_compositions("owner + lent"), refused, false),
+        ("a composition under a not", with_compositions("owner and not lent"), refused, false),
+        ("a composition alone", with_compositions("lent"), refused, false),
+        (
+            "a composition reaching only the row itself",
+            with_compositions("owner + itself"),
+            "\"itself\", which reads one column for both the row and the row it reaches",
+            true,
+        ),
+        ("the same under a not", with_compositions("owner and not itself"), "so it can reach only the row itself", true),
+    ]);
+}
+
 #[test]
 fn rules_on_borrowed_verbs() {
     check(vec![

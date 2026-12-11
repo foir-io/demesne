@@ -40,6 +40,7 @@ fn rust_regenerates_every_committed_golden() {
     let supabase = load("supabase.demesne");
     let roundtrip = load("roundtrip.demesne");
     let require = load("require.demesne");
+    let floors = load("floors.demesne");
     let mut hook = Sql::new(&supabase).emit_supabase_profile().unwrap();
     if !hook.ends_with('\n') {
         hook.push('\n');
@@ -54,11 +55,14 @@ fn rust_regenerates_every_committed_golden() {
         (format!("{dir}/supabase/manifest.json"), Sql::new(&supabase).manifest().unwrap().to_json()),
         (format!("{dir}/require/projection.ts"), demesne_emit_ts::emit_ts(&require).unwrap()),
         (format!("{dir}/require/policies.sql"), roundtrip_ddl(&require, "require.demesne")),
+        (format!("{dir}/floors/projection.ts"), demesne_emit_ts::emit_ts(&floors).unwrap()),
+        (format!("{dir}/floors/policies.sql"), roundtrip_ddl(&floors, "floors.demesne")),
         (format!("{dir}/framework.ts"), demesne_emit_ts::emit_framework_ts(&roundtrip).unwrap()),
         (format!("{dir}/exampleFramework.ts"), demesne_emit_ts::emit_framework_ts(&example).unwrap()),
         ("go/example/notes/framework.go".into(), demesne_emit_go::emit_framework_go(&roundtrip, &package("notes")).unwrap()),
         ("go/example/docs/framework.go".into(), demesne_emit_go::emit_framework_go(&example, &package("docs")).unwrap()),
         ("go/example/projection/projection.go".into(), demesne_emit_go::emit_go(&roundtrip, &package("projection")).unwrap()),
+        ("go/example/floors/framework.go".into(), demesne_emit_go::emit_framework_go(&floors, &package("floors")).unwrap()),
     ];
     let mut stale = Vec::new();
     for (path, got) in &goldens {
@@ -72,6 +76,6 @@ fn rust_regenerates_every_committed_golden() {
             stale.push(path.as_str());
         }
     }
-    assert_eq!(goldens.len(), 13);
+    assert_eq!(goldens.len(), 16);
     assert!(stale.is_empty(), "goldens differ: {stale:?}");
 }

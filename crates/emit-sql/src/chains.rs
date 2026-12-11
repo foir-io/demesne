@@ -7,7 +7,7 @@ use crate::tail::{Tail, rest_fn};
 use crate::{Binds, Sql};
 use demesne_gocompat::quote;
 use demesne_model::SpecExt;
-use demesne_model::analysis::{Bounded, Cut, CutAt, Rels, composition_cut_following, cut_tree_following, rels_of};
+use demesne_model::analysis::{Bounded, Cut, CutAt, Rels, cut_tree_following, reached_through, rels_of};
 use demesne_model::conditional::{ELEMENT, SLOT, row_term_sql};
 
 pub(crate) const HOP: &str = "demesne_hop";
@@ -52,7 +52,7 @@ pub(crate) fn followed_at_ancestors<'o>(obj: &'o Object, r: &Relation) -> Vec<&'
 
 pub(crate) fn ancestor_rule(obj: &Object, r: &Relation, upper: bool, follows: bool) -> Object {
     let cut = Cut { upper, positive: CutAt::Never, negative: if follows { CutAt::Keep } else { CutAt::Unknown }, given: None };
-    composition_cut_following(obj, cut, &followed_at_ancestors(obj, r))
+    reached_through(obj, &r.name, cut, &followed_at_ancestors(obj, r))
 }
 
 fn widening_somes_beside(n: &PermNode) -> Vec<(&SomeScope, Vec<&PermNode>)> {

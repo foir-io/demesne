@@ -1,4 +1,4 @@
-use demesne_syntax::{Builtin, DeclaredScope, Object, Perm, PermNode, Pos, Quantifier, Relation, Repr, Term, TermKind, ViaGrant};
+use demesne_syntax::{Builtin, DeclaredScope, Object, Perm, PermNode, Pos, Quantifier, Relation, Repr, Require, Term, TermKind, ViaGrant};
 use std::collections::HashMap;
 
 pub const ORDERED_TABLE_OPS: [&str; 4] = ["select", "insert", "update", "delete"];
@@ -191,7 +191,11 @@ impl Cut<'_> {
     }
 }
 
-/// Returns the object with its composition terms cut from every permission as `cut` says, so the rule bounds the object's own.
+/// Returns the object with its composition terms cut from every permission and requirement as `cut` says, so the rule bounds the
+/// object's own.
+///
+/// A requirement that names no composition is kept as written. One that the cut leaves always holding is dropped, and one that the
+/// cut leaves never holding empties the permission of its verb, so that verb admits nothing.
 #[must_use]
 pub fn composition_cut(o: &Object, cut: Cut<'_>) -> Object {
     composition_cut_following(o, cut, &[])
@@ -201,8 +205,22 @@ pub fn composition_cut(o: &Object, cut: Cut<'_>) -> Object {
 /// `followed`, which stay to be followed wherever they are.
 #[must_use]
 pub fn composition_cut_following(o: &Object, cut: Cut<'_>, followed: &[&str]) -> Object {
+    cut_object(o, cut, followed, None)
+}
+
+/// Returns the object as a row reached through the composition `through` judges it.
+///
+/// The terms of `through` are cut as `cut` says, since its table holds every route on from the row. Those of each other composition
+/// are cut as a bound would cut them, false in a lower bound and true in an upper one, except the compositions named in `followed`,
+/// which stay to be followed.
+#[must_use]
+pub fn reached_through(o: &Object, through: &str, cut: Cut<'_>, followed: &[&str]) -> Object {
+    cut_object(o, cut, followed, Some(through))
+}
+
+fn cut_object(o: &Object, cut: Cut<'_>, followed: &[&str], through: Option<&str>) -> Object {
     let comp: Vec<&str> = cut_relations(o, cut).into_iter().filter(|name| !followed.contains(name)).collect();
-    let pruning = Pruning { comp: &comp, cut };
+    let pruning = Pruning { comp: &comp, cut, through };
     let mut cp = o.clone();
     if !cut.keeps() && cut.given.is_none() && followed.is_empty() {
         cp.relations = o.relations.iter().filter(|r| !matches!(r.repr, Repr::Composition(_))).cloned().collect();
@@ -214,11 +232,33 @@ pub fn composition_cut_following(o: &Object, cut: Cut<'_>, followed: &[&str]) ->
             let mut pc = pm.clone();
             pc.tree = match pruned_branches(&pm.tree, pruning, cut.root()) {
                 Pruned::Kept(body) => body,
-                Pruned::Never | Pruned::Always => PermNode::nil(),
+                Pruned::Never => PermNode::nil(),
+                Pruned::Always => PermNode::Leaf(Term { kind: TermKind::Builtin(Builtin::Other("scoped".to_string())), pos: pm.pos }),
             };
             pc
         })
         .collect();
+    let mut never_held = Vec::new();
+    cp.requires = o
+        .requires
+        .iter()
+        .filter_map(|rq| {
+            if !rq.tree.leaves_deep().iter().any(|t| comp.contains(&t.ident())) {
+                return Some(rq.clone());
+            }
+            match pruned_branches(&rq.tree, pruning, cut.root()) {
+                Pruned::Kept(tree) => Some(Require { verb: rq.verb.clone(), tree, pos: rq.pos }),
+                Pruned::Always => None,
+                Pruned::Never => {
+                    never_held.push(rq.verb.as_str());
+                    None
+                }
+            }
+        })
+        .collect();
+    for pm in cp.perms.iter_mut().filter(|pm| never_held.contains(&pm.verb.as_str())) {
+        pm.tree = PermNode::nil();
+    }
     cp
 }
 
@@ -240,7 +280,7 @@ pub fn cut_tree(o: &Object, n: &PermNode, cut: Cut<'_>) -> Bounded {
 #[must_use]
 pub fn cut_tree_following(o: &Object, n: &PermNode, cut: Cut<'_>, followed: &[&str]) -> Bounded {
     let comp: Vec<&str> = cut_relations(o, cut).into_iter().filter(|name| !followed.contains(name)).collect();
-    match pruned_branches(n, Pruning { comp: &comp, cut }, cut.root()) {
+    match pruned_branches(n, Pruning { comp: &comp, cut, through: None }, cut.root()) {
         Pruned::Kept(body) => Bounded::Kept(body),
         Pruned::Never => Bounded::Never,
         Pruned::Always => Bounded::Always,
@@ -256,6 +296,16 @@ fn cut_relations<'a>(o: &'a Object, cut: Cut<'_>) -> Vec<&'a str> {
 struct Pruning<'a> {
     comp: &'a [&'a str],
     cut: Cut<'a>,
+    through: Option<&'a str>,
+}
+
+impl Pruning<'_> {
+    fn widening(self, relation: &str) -> CutAt {
+        match self.through {
+            Some(through) if through != relation => CutAt::Unknown,
+            Some(_) | None => self.cut.positive,
+        }
+    }
 }
 
 enum Pruned {
@@ -292,7 +342,7 @@ impl Bound {
 
 fn pruned_leaf(t: &Term, comp: Pruning<'_>, bound: Bound) -> Pruned {
     if comp.comp.contains(&t.ident()) {
-        let at = if bound == comp.cut.root() { comp.cut.positive } else { comp.cut.negative };
+        let at = if bound == comp.cut.root() { comp.widening(t.ident()) } else { comp.cut.negative };
         return match at {
             CutAt::Keep => Pruned::Kept(PermNode::Leaf(t.clone())),
             CutAt::Never => Pruned::Never,
