@@ -1,0 +1,101 @@
+---
+source: crates/parity/tests/pinned_output.rs
+expression: "record(&repo, &spec, args)"
+---
+exit: 0
+--- stdout ---
+{
+  "manifest": 1,
+  "functions": [
+    "auth.doc_composition_follow(text, text)",
+    "auth.doc_composition_follow(text, text, text)"
+  ],
+  "callable": [],
+  "grantable": [],
+  "internal": [
+    "auth.doc_composition_follow(text, text)",
+    "auth.doc_composition_follow(text, text, text)"
+  ],
+  "revoked": [],
+  "policies": [
+    {
+      "table": "public.docs",
+      "name": "docs_select"
+    },
+    {
+      "table": "public.docs",
+      "name": "docs_select_require"
+    },
+    {
+      "table": "public.docs",
+      "name": "docs_update"
+    },
+    {
+      "table": "public.docs",
+      "name": "docs_update_require"
+    }
+  ],
+  "triggers": [],
+  "indexes": [],
+  "tables": [],
+  "rls": [
+    "public.docs"
+  ],
+  "heads": [
+    {
+      "function": "auth.doc_composition_follow(text, text)",
+      "parameters": "p_doc_id text, p_access text",
+      "returns": "boolean",
+      "policies": []
+    },
+    {
+      "function": "auth.doc_composition_follow(text, text, text)",
+      "parameters": "p_doc_id text, p_access text, p_statement text",
+      "returns": "boolean",
+      "policies": [
+        {
+          "table": "public.docs",
+          "name": "docs_select_require"
+        },
+        {
+          "table": "public.docs",
+          "name": "docs_update_require"
+        }
+      ]
+    }
+  ],
+  "digests": [
+    {
+      "object": "function auth.doc_composition_follow(text, text)",
+      "digest": "57f36ad296029df73f5443ce057e2c95d4d52704c50a771448c0856504d2d738"
+    },
+    {
+      "object": "function auth.doc_composition_follow(text, text, text)",
+      "digest": "640cc6ead1950d057fae7d391e2a2c5afd3ef28447aabef1f22da2f19cdfdc40"
+    },
+    {
+      "object": "policy docs_select on public.docs",
+      "digest": "86f43620a42f393d55b6a1a3d8a9783b13904bc1cb57a37867fbd10db300a504"
+    },
+    {
+      "object": "policy docs_select_require on public.docs",
+      "digest": "d926e96cfcf8ac53ee5a2bc18d290f0cd2f426f58f142a9b936fc53624d4ef80"
+    },
+    {
+      "object": "policy docs_update on public.docs",
+      "digest": "68dd0239fa9ea13ea622504db563439c53740c68f2a6ab79b7de123381cdfa99"
+    },
+    {
+      "object": "policy docs_update_require on public.docs",
+      "digest": "20a635b48fd42f0068691ddc214713b50422fe8e52f13d6023e6ce01fc2caecc"
+    },
+    {
+      "object": "rls public.docs",
+      "digest": "7cb507caa91f74539002e69c1d224ad6fcf0947645ce4bdefc4a76512ff741ce"
+    }
+  ]
+}
+
+--- stderr ---
+
+--- end ---

@@ -2,6 +2,19 @@
 
 ## v10.1.0
 
+A `require` may name a composition relation, at the top, under `and` and
+`not`, and inside `some`, `every` and `none` brackets. It asks what the term
+asks in a permission: whether some row the composition's table names for the
+row admits the caller. Each row it reaches is judged by its own rule for the
+operation, its requirement now included, with the compositions in both cut as
+an ancestor's are, so the functions a composition emits never call themselves
+whatever the table holds. The requirement is met by whoever any row the table
+names admits; a chain of routes is not asked as a chain, and the application
+writes every route it means. Such a term was refused as circular (V13). The
+one composition still refused in a `require` is one over the object's own
+table whose two columns are the same column, which reaches only the row
+itself. Every specification that validated before emits as it did.
+
 An exception through one composition bars a caller whom the row it reaches may
 admit through another. The upper bound a `not` or a `none` asks of a
 composition judged each row it reaches by that row's own rule with every

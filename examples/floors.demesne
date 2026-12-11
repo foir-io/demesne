@@ -1,0 +1,17 @@
+topology {
+  level estate
+}
+
+subject member { anchor estate; reach self; identifies sub; roles none; binds owner }
+
+object doc {
+  table docs
+  scoped estate
+  relation owner:  member via owner_id
+  relation shared: member via shared_id
+  relation follow: member via composition doc_follows(child_id, parent_id)
+  permission view = owner + shared @rls maps select
+  permission edit = owner + shared @rls maps update
+  require view    = owner + follow
+  require edit    = owner + follow
+}

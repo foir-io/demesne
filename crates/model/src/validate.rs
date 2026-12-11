@@ -1603,8 +1603,8 @@ fn check_require_terms(s: &Spec, o: &Object, rq: &Require, rels: &Rels) -> Vec<F
         } else if b.is_empty() && t.mode_col().is_none() {
             match rels.get(t.ident()) {
                 None => errs.push(at(format!("references unknown relation {}", quote(t.ident())))),
-                Some(r) if matches!(r.repr, Repr::Composition(_)) => errs.push(at(format!(
-                    "names composition relation {} — a composition definer cascades this object's own predicate, so requiring it is circular (V13)",
+                Some(r) if matches!(&r.repr, Repr::Composition(vc) if vc.child_col == vc.parent_col) => errs.push(at(format!(
+                    "names composition relation {}, which reads one column for both the row and the row it reaches, so it can reach only the row itself: a requirement asks a composition of another row (V13)",
                     quote(t.ident())
                 ))),
                 Some(_) => {}

@@ -1,0 +1,28 @@
+---
+source: crates/parity/tests/pinned_output.rs
+expression: "record(&repo, &spec, args)"
+---
+exit: 0
+--- stdout ---
+DROP POLICY IF EXISTS docs_select ON public.docs;
+CREATE POLICY docs_select ON public.docs FOR SELECT TO authenticated
+    USING ((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))));
+
+DROP POLICY IF EXISTS docs_select_require ON public.docs;
+CREATE POLICY docs_select_require ON public.docs AS RESTRICTIVE FOR SELECT TO authenticated
+    USING (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR auth.doc_composition_follow(docs.id, 'read', (SELECT gen_random_uuid()::text)));
+
+DROP POLICY IF EXISTS docs_update ON public.docs;
+CREATE POLICY docs_update ON public.docs FOR UPDATE TO authenticated
+    USING ((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))))
+    WITH CHECK ((estate_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'estate_id') AND (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR shared_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub'))));
+
+DROP POLICY IF EXISTS docs_update_require ON public.docs;
+CREATE POLICY docs_update_require ON public.docs AS RESTRICTIVE FOR UPDATE TO authenticated
+    USING (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR auth.doc_composition_follow(docs.id, 'write', (SELECT gen_random_uuid()::text)))
+    WITH CHECK (owner_id = (SELECT current_setting('request.jwt.claims', true)::json ->> 'sub') OR auth.doc_composition_follow(docs.id, 'write', (SELECT gen_random_uuid()::text)));
+
+
+--- stderr ---
+
+--- end ---

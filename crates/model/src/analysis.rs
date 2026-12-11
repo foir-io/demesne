@@ -1,4 +1,4 @@
-use demesne_syntax::{Builtin, DeclaredScope, Object, Perm, PermNode, Pos, Quantifier, Relation, Repr, Term, TermKind, ViaGrant};
+use demesne_syntax::{Builtin, DeclaredScope, Object, Perm, PermNode, Pos, Quantifier, Relation, Repr, Require, Term, TermKind, ViaGrant};
 use std::collections::HashMap;
 
 pub const ORDERED_TABLE_OPS: [&str; 4] = ["select", "insert", "update", "delete"];
@@ -191,7 +191,11 @@ impl Cut<'_> {
     }
 }
 
-/// Returns the object with its composition terms cut from every permission as `cut` says, so the rule bounds the object's own.
+/// Returns the object with its composition terms cut from every permission and requirement as `cut` says, so the rule bounds the
+/// object's own.
+///
+/// A requirement that names no composition is kept as written. One that the cut leaves always holding is dropped, and one that the
+/// cut leaves never holding empties the permission of its verb, so that verb admits nothing.
 #[must_use]
 pub fn composition_cut(o: &Object, cut: Cut<'_>) -> Object {
     composition_cut_following(o, cut, &[])
@@ -234,6 +238,27 @@ fn cut_object(o: &Object, cut: Cut<'_>, followed: &[&str], through: Option<&str>
             pc
         })
         .collect();
+    let mut never_held = Vec::new();
+    cp.requires = o
+        .requires
+        .iter()
+        .filter_map(|rq| {
+            if !rq.tree.leaves_deep().iter().any(|t| comp.contains(&t.ident())) {
+                return Some(rq.clone());
+            }
+            match pruned_branches(&rq.tree, pruning, cut.root()) {
+                Pruned::Kept(tree) => Some(Require { verb: rq.verb.clone(), tree, pos: rq.pos }),
+                Pruned::Always => None,
+                Pruned::Never => {
+                    never_held.push(rq.verb.as_str());
+                    None
+                }
+            }
+        })
+        .collect();
+    for pm in cp.perms.iter_mut().filter(|pm| never_held.contains(&pm.verb.as_str())) {
+        pm.tree = PermNode::nil();
+    }
     cp
 }
 

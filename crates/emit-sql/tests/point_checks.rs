@@ -12,6 +12,8 @@ fn specs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+const STATEMENT_TOKEN: &str = "(SELECT gen_random_uuid()::text)";
+
 #[test]
 fn every_edit_check_inlines_each_update_policy_of_its_table() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -40,7 +42,7 @@ fn every_edit_check_inlines_each_update_policy_of_its_table() {
             );
             for p in updates {
                 assert!(
-                    o.edit_check_sql.contains(&p.using),
+                    o.edit_check_sql.contains(&p.using.replace(STATEMENT_TOKEN, "NULL")),
                     "{} {}: the edit check doesn't inline {}:\n{}\n{}",
                     path.display(),
                     o.object,
